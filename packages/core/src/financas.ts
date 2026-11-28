@@ -13,6 +13,12 @@ export interface ContaFin {
   credit_limit_cents?: number | null;
   /** Cor do cartão na tela, no formato #RRGGBB. */
   color?: string | null;
+  /** Moeda da conta. Ausente = real. Sem conversão de câmbio. */
+  currency?: string | null;
+  /** Bandeira do cartão (visa, mastercard, …). */
+  brand?: string | null;
+  /** Id da lista de bancos, ou nulo para carteira e cartão. */
+  bank_id?: string | null;
 }
 
 export interface LancamentoFin {
@@ -27,6 +33,8 @@ export interface LancamentoFin {
   category: string | null;
   description: string;
   recurring_id: string | null;
+  /** Moeda do lançamento. Ausente = real. */
+  currency?: string | null;
 }
 
 export interface FixaFin {
@@ -39,6 +47,11 @@ export interface FixaFin {
   until: string | null;
   account_id: string | null;
   category: string | null;
+  /** Último mês em que a fixa vale (AAAA-MM-DD). No mês seguinte ela sai. */
+  ends_on?: string | null;
+  /** Quantas vezes, quando a fixa tem fim. */
+  total_installments?: number | null;
+  currency?: string | null;
 }
 
 /** "R$ 1.234,56" / "45,90" / "45.9" / "1.200" / 30 -> centavos. null = não é valor. */
@@ -82,11 +95,13 @@ export function somarMeses(data: string, n: number, dia?: number): string {
 export const mesDe = (data: string) => data.slice(0, 7);
 
 /** Vencimento da conta fixa num mês ("AAAA-MM"), ou null se ela não vale nesse mês. */
-export function vencimentoFixa(f: Pick<FixaFin, 'day_of_month' | 'active' | 'until'>, mes: string, criadaEm?: string): string | null {
+export function vencimentoFixa(f: Pick<FixaFin, 'day_of_month' | 'active' | 'until' | 'ends_on'>, mes: string, criadaEm?: string): string | null {
   if (!f.active) return null;
   const [a, m] = mes.split('-').map(Number) as [number, number];
   const d = diaNoMes(a, m, f.day_of_month);
   if (f.until && d > f.until) return null;
+  // ends_on é o último mês: dezembro não entra se o fim é novembro.
+  if (f.ends_on && mes > f.ends_on.slice(0, 7)) return null;
   if (criadaEm && mes < mesDe(criadaEm)) return null;
   return d;
 }
@@ -229,10 +244,81 @@ export function comparativo(atual: number, anterior: number): { delta_cents: num
   return { delta_cents, pct: Math.round((delta_cents / anterior) * 100) };
 }
 
-/** Quanto da fatura cabe no limite. Sem limite (null ou 0), devolve null. */
-export function usoCartao(fatura_cents: number, limite_cents: number | null | undefined): { pct: number; disponivel_cents: number } | null {
+/**
+ * Quanto da dívida cabe no limite. A dívida vem de `dividaCartao` (fatura em aberto
+ * mais o que ainda não foi pago, de qualquer ciclo). Sem limite (null ou 0), devolve null.
+ * O disponível é o limite menos a dívida, e nunca passa do limite.
+ */
+export function usoCartao(divida_cents: number, limite_cents: number | null | undefined): { pct: number; disponivel_cents: number } | null {
   if (limite_cents == null || limite_cents <= 0) return null;
-  return { pct: Math.round((fatura_cents / limite_cents) * 100), disponivel_cents: limite_cents - fatura_cents };
+  const divida = Math.max(0, Math.round(divida_cents));
+  return { pct: Math.round((divida / limite_cents) * 100), disponivel_cents: Math.min(limite_cents, limite_cents - divida) };
+}
+
+/**
+ * O que ainda resta da fatura em aberto informada na criação do cartão.
+ * Ela fica em `opening_balance_cents` negativo. Um pagamento (transferência para o cartão)
+ * abate essa fatura só depois de cobrir as despesas que já foram marcadas como pagas,
+ * para não descontar duas vezes a mesma compra.
+ */
+export function faturaInicialRestante(conta: Pick<ContaFin, 'id' | 'kind' | 'opening_balance_cents'>, lancs: LancamentoFin[]): number {
+  if (conta.kind !== 'cartao') return 0;
+  const inicial = Math.max(0, -Math.round(conta.opening_balance_cents || 0));
+  let pagas = 0;
+  let recebidas = 0;
+  for (const l of lancs) {
+    if (l.kind === 'despesa' && l.account_id === conta.id && l.paid) pagas += l.amount_cents;
+    if (l.kind === 'transferencia' && l.to_account_id === conta.id && l.paid) recebidas += l.amount_cents;
+  }
+  return Math.max(0, inicial - Math.max(0, recebidas - pagas));
+}
+
+/**
+ * Dívida do cartão: a fatura em aberto informada na criação mais todas as despesas
+ * ainda não pagas, de qualquer ciclo, inclusive as parcelas futuras já lançadas.
+ */
+export function dividaCartao(conta: Pick<ContaFin, 'id' | 'kind' | 'opening_balance_cents'>, lancs: LancamentoFin[]): number {
+  if (conta.kind !== 'cartao') return 0;
+  let abertas = 0;
+  for (const l of lancs) {
+    if (l.kind === 'despesa' && l.account_id === conta.id && !l.paid) abertas += l.amount_cents;
+  }
+  return abertas + faturaInicialRestante(conta, lancs);
+}
+
+const diferencaMeses = (de: string, ate: string) => {
+  const [a, m] = de.slice(0, 7).split('-').map(Number) as [number, number];
+  const [b, n] = ate.slice(0, 7).split('-').map(Number) as [number, number];
+  return b * 12 + n - (a * 12 + m);
+};
+
+/**
+ * Andamento de uma conta fixa com fim. `atual` é o mês corrente dentro da série
+ * (1 no mês em que ela começa). Sem fim, devolve null.
+ */
+export function progressoFixa(
+  f: Pick<FixaFin, 'ends_on' | 'total_installments'> & { created_at?: string | null },
+  hoje: string,
+): { atual: number; total: number; termina: string } | null {
+  const fim = f.ends_on?.slice(0, 7) || null;
+  const criado = f.created_at?.slice(0, 7) || null;
+  let total = f.total_installments && f.total_installments > 0 ? Math.round(f.total_installments) : null;
+  let inicio = criado;
+  if (!inicio && fim && total) inicio = mesDe(somarMeses(`${fim}-01`, -(total - 1)));
+  if (inicio && fim && !total) total = diferencaMeses(inicio, fim) + 1;
+  if (inicio && total && !fim) {
+    const calculado = mesDe(somarMeses(`${inicio}-01`, total - 1));
+    return montarProgresso(inicio, calculado, total, hoje);
+  }
+  if (!inicio || !fim || !total || total < 1) return null;
+  return montarProgresso(inicio, fim, total, hoje);
+}
+
+function montarProgresso(inicio: string, fim: string, total: number, hoje: string): { atual: number; total: number; termina: string } {
+  let atual = diferencaMeses(inicio, hoje.slice(0, 7)) + 1;
+  if (atual < 1) atual = 1;
+  if (atual > total) atual = total;
+  return { atual, total, termina: fim };
 }
 
 /**

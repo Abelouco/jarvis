@@ -1072,12 +1072,12 @@ export function criarJarvis({ db, sessao, versaoApp }: OpcoesJarvis) {
      * aprendeu e a frase de confirmação ("Entendido, Senhor: ...").
      */
     async avaliar(messageId: string, rating: Avaliacao | null, motivo?: string):
-      Promise<{ rating: Avaliacao | null; licao?: string; frase?: string }> {
+      Promise<{ rating: Avaliacao | null; licao?: string; frase?: string; refeito?: string }> {
       const { data, error } = await sb.functions.invoke('ia_conversar', {
         body: { feedback: { message_id: messageId, rating, reason: motivo ?? null } },
       });
       if (error) throw new Error(await mensagemDeErro(error));
-      return data as { rating: Avaliacao | null; licao?: string; frase?: string };
+      return data as { rating: Avaliacao | null; licao?: string; frase?: string; refeito?: string };
     },
     /** Lições ativas (o que ele aprendeu). */
     async licoes(): Promise<{

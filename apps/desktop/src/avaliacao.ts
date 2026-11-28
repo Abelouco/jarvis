@@ -17,6 +17,7 @@ const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 export function criarAvaliacao(redesenhar: () => void, avisarErro: (texto: string) => void) {
   const avaliacoes = new Map<string, Avaliacao>();
   const frases = new Map<string, string>(); // lição aprendida no deslike (mostrada embaixo)
+  const refeitos = new Map<string, string>(); // resposta nova, só nesta sessão
   const animar = new Set<string>(); // pulso só no clique, não em todo redesenho
   let conversa: string | null = null;
   let motivoDe: string | null = null; // resposta com o campo do motivo aberto
@@ -36,6 +37,7 @@ export function criarAvaliacao(redesenhar: () => void, avisarErro: (texto: strin
     conversa = conversationId;
     avaliacoes.clear();
     frases.clear();
+    refeitos.clear();
     motivoDe = null;
     try {
       for (const [id, r] of await jarvis.feedback.daConversa(conversationId)) avaliacoes.set(id, r);
@@ -58,6 +60,8 @@ export function criarAvaliacao(redesenhar: () => void, avisarErro: (texto: strin
       const r = await jarvis.feedback.avaliar(id, rating, motivo);
       if (r.frase) frases.set(id, r.frase);
       else frases.delete(id);
+      if (r.refeito) refeitos.set(id, r.refeito);
+      else refeitos.delete(id);
       if (rating === 'dislike') {
         animar.add(id);
         motivoDe = null;
@@ -100,7 +104,9 @@ export function criarAvaliacao(redesenhar: () => void, avisarErro: (texto: strin
         </form>` : '';
       const frase = frases.get(m.id);
       const licao = frase && r === 'dislike' ? `<div class="fb-licao">${esc(frase)}</div>` : '';
-      return botoes + campo + licao;
+      const refeito = refeitos.get(m.id);
+      const bloco = refeito && r === 'dislike' ? `<div class="fb-refeito"><strong>Refeito com a sua correção</strong>${esc(refeito)}</div>` : '';
+      return botoes + campo + licao + bloco;
     },
 
     /** Mensagem com avaliação fica com os botões sempre visíveis. */

@@ -7,27 +7,66 @@ import {
   dataHumana, falha, pedirConfirmacao, recibo, registrar, resolverQuando, type Ctx, type ResultadoFerramenta,
 } from './tarefas.ts';
 import {
-  aVencer, centavos, faturaDaCompra, mesDe, parcelar, periodoDaFatura, reais, resumoMes, saldo, somarMeses,
+  aVencer, centavos, dividaCartao, faturaDaCompra, mesDe, parcelar, periodoDaFatura, reais, resumoMes, saldo, somarMeses, usoCartao,
   type ContaFin, type FixaFin, type LancamentoFin,
 } from './financas_regras.ts';
+import { acharBanco, ERRO_BANCO } from './bancos.ts';
 
 const DETECTOR =
   /\b(gast\w*|despesas?|receitas?|salario|paguei|pagar|pagamento|conta fixa|contas fixas|contas a pagar|fatura\w*|cartao|cartoes|saldos?|financ\w*|dinheiro|reais|transferi\w*|transferencia|pix|boleto\w*|parcel\w*|lancamento\w*|orcamento|extrato|recebi|ganhei)\b|r\$\s?\d/;
 export const pareceFinancas = (texto: string) => DETECTOR.test(normalizar(texto));
 
 const NL = '\n';
-const CAMPOS_L = 'id, kind, amount_cents, account_id, to_account_id, occurred_on, paid, due_on, category, description, recurring_id, installment_no, installment_total';
+const MOEDAS_OK = ['BRL', 'USD', 'EUR', 'GBP', 'JPY', 'CAD', 'AUD', 'CHF', 'ARS', 'CNY'];
+const BANDEIRAS = ['visa', 'mastercard', 'elo', 'amex', 'hipercard', 'diners', 'discover', 'jcb', 'outra'];
+
+function moedaDe(v: unknown): string | undefined {
+  const s = String(v ?? '').trim().toUpperCase().normalize('NFD').replace(/\p{M}/gu, '');
+  if (!s) return undefined;
+  if (s === 'USD' || s === 'US$' || s === 'DOLAR' || s === 'DOLARES') return 'USD';
+  if (s === 'EUR' || s === 'EURO' || s === 'EUROS' || s === '€') return 'EUR';
+  return MOEDAS_OK.includes(s) ? s : undefined;
+}
+
+function dinheiro(cents: number, moeda?: string | null): string {
+  const txt = reais(cents);
+  if (!moeda || moeda === 'BRL') return txt;
+  const simbolo: Record<string, string> = {
+    USD: 'US$', EUR: '€', GBP: '£', JPY: '¥', CAD: 'C$', AUD: 'A$', CHF: 'CHF', ARS: 'AR$', CNY: 'CN¥',
+  };
+  return txt.replace('R$', simbolo[moeda] ?? moeda);
+}
+
+function fimDaFixa(a: Record<string, unknown>, hoje: string): { ends_on: string | null; total_installments: number | null } {
+  const bruto = Number(a.parcelas);
+  const termina = typeof a.termina_em === 'string' && /^\d{4}-\d{2}$/.test(a.termina_em) ? a.termina_em : null;
+  const inicio = mesDe(hoje);
+  if (Number.isInteger(bruto) && bruto >= 1 && bruto <= 480) {
+    const ultimo = mesDe(somarMeses(inicio + '-01', bruto - 1));
+    return { ends_on: ultimo + '-01', total_installments: bruto };
+  }
+  if (termina) {
+    const partes = (s: string) => s.split('-').map(Number) as [number, number];
+    const [a1, m1] = partes(inicio);
+    const [a2, m2] = partes(termina);
+    const total = a2 * 12 + m2 - (a1 * 12 + m1) + 1;
+    if (total >= 1 && total <= 480) return { ends_on: termina + '-01', total_installments: total };
+  }
+  return { ends_on: null, total_installments: null };
+}
+
+const CAMPOS_L = 'id, kind, amount_cents, account_id, to_account_id, occurred_on, paid, due_on, category, description, recurring_id, installment_no, installment_total, currency';
 type Lanc = LancamentoFin & { installment_no: number | null; installment_total: number | null };
 
 // ---------- leitura ----------
 
 async function contas(sb: SupabaseClient): Promise<ContaFin[]> {
-  const { data } = await sb.from('fin_accounts').select('id, name, kind, opening_balance_cents, closing_day, due_day')
+  const { data } = await sb.from('fin_accounts').select('id, name, kind, opening_balance_cents, closing_day, due_day, credit_limit_cents, currency, brand, bank_id')
     .is('deleted_at', null).eq('archived', false).order('created_at');
   return (data ?? []) as ContaFin[];
 }
 async function fixas(sb: SupabaseClient): Promise<(FixaFin & { created_at: string })[]> {
-  const { data } = await sb.from('fin_recurring').select('id, description, kind, amount_cents, day_of_month, active, until, account_id, category, created_at')
+  const { data } = await sb.from('fin_recurring').select('id, description, kind, amount_cents, day_of_month, active, until, account_id, category, created_at, ends_on, total_installments, currency')
     .is('deleted_at', null).order('day_of_month');
   return (data ?? []) as (FixaFin & { created_at: string })[];
 }
@@ -135,10 +174,10 @@ function mesPedido(a: Record<string, unknown>, hoje: string): string {
 
 registrar({
   ferramentas: `
-financas_salvar_conta_ou_cartao {nome, tipo?: "conta"|"cartao"|"carteira", saldo_inicial?: VALOR, fechamento?: dia, vencimento?: dia, limite?: VALOR}
-financas_registrar_lancamento {tipo: "despesa"|"receita", valor: VALOR, descricao, categoria?, conta?: "nome da conta ou cartão", QUANDO?, pago?: false, parcelas?: número}
+financas_salvar_conta_ou_cartao {nome, tipo?: "conta"|"cartao"|"carteira", saldo_inicial?: VALOR, fatura_aberta?: VALOR, fechamento?: dia, vencimento?: dia, limite?: VALOR, bandeira?: "visa"|"mastercard"|"elo"|"amex"|"hipercard"|"diners"|"discover"|"jcb"|"outra", moeda?: "BRL"|"USD"|"EUR"|"GBP"|"JPY"|"CAD"|"AUD"|"CHF"|"ARS"|"CNY"}
+financas_registrar_lancamento {tipo: "despesa"|"receita", valor: VALOR, descricao, categoria?, conta?: "nome da conta ou cartão", QUANDO?, pago?: false, parcelas?: número, moeda?: "BRL"|"USD"|"EUR"}
 financas_registrar_transferencia {valor: VALOR, de: "conta", para: "conta", QUANDO?}
-financas_registrar_fixa {descricao, valor: VALOR, dia_mes: número, tipo?: "despesa"|"receita", conta?, categoria?, ate?: "AAAA-MM-DD"}   (conta fixa: todo mês; se já existe com esse nome, muda)
+financas_registrar_fixa {descricao, valor: VALOR, dia_mes: número, tipo?: "despesa"|"receita", conta?, categoria?, ate?: "AAAA-MM-DD", termina_em?: "AAAA-MM", parcelas?: número, moeda?: "BRL"|"USD"|"EUR"}   (conta fixa: todo mês; se já existe com esse nome, muda. parcelas ou termina_em dão fim)
 financas_marcar_pago {refs?: ["descrição", ...], fatura?: "nome do cartão", conta?: "de onde saiu o dinheiro"}
 financas_corrigir_lancamento {ref: "descrição", valor?: VALOR, descricao?, categoria?, conta?, QUANDO?}
 financas_apagar {refs: ["descrição do lançamento ou da conta fixa", ...]}
@@ -149,7 +188,9 @@ financas_ver_lancamentos {termo?, categoria?, mes?: "AAAA-MM"|"passado"}
 VALOR = o valor como o dono falou, ex.: "45,90", "1.200", "mil e duzentos" -> "1200", "R$ 30" -> "30"`,
   regras: [
     '- FINANÇAS: "gastei 45 no mercado" -> financas_registrar_lancamento {tipo:"despesa", valor:"45", descricao:"Mercado", categoria:"Mercado"}. "recebi o salário de 5 mil" -> receita. Descrição curta com maiúscula; categoria de 1 palavra quando der (Mercado, Transporte, Moradia, Lazer, Saúde, Contas, Salário...). Não invente conta: só passe conta se o dono disser.',
-    '- "no cartão X"/"no crédito do X" = conta:"X". "em 3x"/"parcelado em 3" = parcelas:3. "vou pagar dia 10"/"boleto pra dia 10" = pago:false com o dia em QUANDO. "limite de 5 mil" no cartão = limite:"5000".',
+    '- "no cartão X"/"no crédito do X" = conta:"X". "em 3x"/"parcelado em 3" = parcelas:3. "vou pagar dia 10"/"boleto pra dia 10" = pago:false com o dia em QUANDO. "limite de 5 mil" no cartão = limite:"5000". "cartão X com fatura de 500" = financas_salvar_conta_ou_cartao {nome:"X", tipo:"cartao", fatura_aberta:"500"}. "bandeira Visa" = bandeira:"visa".',
+    '- "dólares" ou "US$" = moeda:"USD". "euros" ou "€" = moeda:"EUR". Conta (tipo conta, não cartão nem carteira): o nome tem de ser um banco conhecido (Nubank, RecargaPay, Itaú...). Se a ferramenta recusar, repita o erro para o dono.',
+    '- "financiamento de 900 por mês em 48 vezes" = financas_registrar_fixa {descricao, valor:"900", dia_mes, parcelas:48}. termina_em ("AAAA-MM") quando o dono diz o último mês.',
     '- "todo mês"/"conta fixa"/"mensalidade" = financas_registrar_fixa com dia_mes. "paguei a luz"/"paguei o aluguel" = financas_marcar_pago {refs:["luz"]}. "paguei a fatura do Nubank" = financas_marcar_pago {fatura:"Nubank"}.',
     '- "quanto gastei esse mês?"/"como estão minhas finanças?" -> financas_ver_mes. "quanto tenho?"/"saldo" -> financas_ver_saldos. "quanto gastei com Uber?" -> financas_ver_lancamentos {termo:"Uber"}.',
   ],
@@ -162,36 +203,70 @@ VALOR = o valor como o dono falou, ex.: "45,90", "1.200", "mil e duzentos" -> "1
       const existe = cs.find((c) => normalizar(c.name) === normalizar(nome));
       const tipo = ['conta', 'cartao', 'carteira'].includes(String(a.tipo)) ? String(a.tipo) : undefined;
       const dia = (v: unknown) => (Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 31 ? Number(v) : undefined);
+      const kindFinal = (tipo ?? existe?.kind ?? 'conta') as ContaFin['kind'];
       const m: Record<string, unknown> = {};
       if (tipo) m.kind = tipo;
-      const si = a.saldo_inicial !== undefined ? centavos(a.saldo_inicial) : undefined;
-      if (si !== undefined && si !== null) m.opening_balance_cents = si;
+      const moeda = moedaDe(a.moeda);
+      if (moeda) m.currency = moeda;
+      const valorInformado = (v: unknown): number | null => {
+        if (v === 0 || v === '0' || v === '0,00' || v === '0.00') return 0;
+        return centavos(v);
+      };
+      if (kindFinal === 'cartao') {
+        const temFatura = a.fatura_aberta !== undefined && a.fatura_aberta !== null && String(a.fatura_aberta).trim() !== '';
+        if (temFatura) {
+          const fa = valorInformado(a.fatura_aberta);
+          if (fa === null) return erro('financas_salvar_conta_ou_cartao', 'Qual é a fatura em aberto? Ex.: 800');
+          m.opening_balance_cents = -fa;
+        } else if (a.saldo_inicial !== undefined && a.saldo_inicial !== null && String(a.saldo_inicial).trim() !== '') {
+          const si = valorInformado(a.saldo_inicial);
+          if (si === null) return erro('financas_salvar_conta_ou_cartao', 'Qual é a fatura em aberto do cartão?');
+          m.opening_balance_cents = -si;
+        }
+        const bandeira = String(a.bandeira ?? '').trim().toLowerCase();
+        if (bandeira) {
+          if (!BANDEIRAS.includes(bandeira)) return erro('financas_salvar_conta_ou_cartao', 'Bandeira inválida. Use visa, mastercard, elo, amex, hipercard, diners, discover, jcb ou outra.');
+          m.brand = bandeira;
+        }
+      } else if (a.saldo_inicial !== undefined && a.saldo_inicial !== null && String(a.saldo_inicial).trim() !== '') {
+        const si = valorInformado(a.saldo_inicial);
+        if (si === null) return erro('financas_salvar_conta_ou_cartao', 'Qual é o saldo inicial?');
+        m.opening_balance_cents = si;
+      }
+      if (kindFinal === 'conta') {
+        const banco = acharBanco(nome);
+        if (!banco) return erro('financas_salvar_conta_ou_cartao', ERRO_BANCO);
+        m.bank_id = banco.id;
+      }
       if (dia(a.fechamento)) m.closing_day = dia(a.fechamento);
       if (dia(a.vencimento)) m.due_day = dia(a.vencimento);
-      const ehCartao = (tipo ?? existe?.kind) === 'cartao';
+      const ehCartao = kindFinal === 'cartao';
       if (ehCartao && a.limite !== undefined && a.limite !== null && String(a.limite).trim() !== '') {
         const lim = centavos(a.limite);
         if (!lim) return erro('financas_salvar_conta_ou_cartao', 'Qual é o limite do cartão? Ex.: 5.000');
         m.credit_limit_cents = lim;
       }
       if (existe) {
-        if (!Object.keys(m).length) return erro('financas_salvar_conta_ou_cartao', `A conta **${existe.name}** já existe. O que devo mudar nela?`);
+        if (!Object.keys(m).length) return erro('financas_salvar_conta_ou_cartao', 'A conta **' + existe.name + '** já existe. O que devo mudar nela?');
         const nova = await mudar(ctx, 'fin_accounts', existe, m, 'financas_salvar_conta_ou_cartao');
         if (!nova) return erro('financas_salvar_conta_ou_cartao', 'Não consegui salvar a mudança.');
-        return ok('financas_salvar_conta_ou_cartao', `conta "${nome}" atualizada`, `Atualizei **${existe.name}**.`, {}, [existe.id]);
+        return ok('financas_salvar_conta_ou_cartao', 'conta "' + nome + '" atualizada', 'Atualizei **' + existe.name + '**.', {}, [existe.id]);
       }
-      const { data, error } = await ctx.sb.from('fin_accounts').insert({ name: nome, kind: tipo ?? 'conta', ...m })
-        .select('id, name, kind, opening_balance_cents, closing_day, due_day, credit_limit_cents').single();
-      if (error) return erro('financas_salvar_conta_ou_cartao', `Não consegui criar (${error.message}).`);
+      const { data, error } = await ctx.sb.from('fin_accounts').insert({ name: nome, kind: tipo ?? 'conta', currency: moeda ?? 'BRL', ...m })
+        .select('id, name, kind, opening_balance_cents, closing_day, due_day, credit_limit_cents, currency, brand, bank_id').single();
+      if (error) return erro('financas_salvar_conta_ou_cartao', 'Não consegui criar (' + error.message + ').');
       await recibo(ctx.sb, 'financas_salvar_conta_ou_cartao', null, data, 'fin_accounts');
       const c = data as ContaFin;
       const detalhe = c.kind === 'cartao'
-        ? (c.closing_day ? ` · fecha dia ${c.closing_day}${c.due_day ? `, vence dia ${c.due_day}` : ''}` : ' · diga o dia de fechamento e de vencimento para eu montar as faturas')
-          + (c.credit_limit_cents ? ` · limite ${reais(c.credit_limit_cents)}` : '')
-        : ` · saldo inicial ${reais(c.opening_balance_cents)}`;
-      return ok('financas_salvar_conta_ou_cartao', `${c.kind} "${c.name}" criada`,
-        `${ehCartao ? 'Cartão' : c.kind === 'carteira' ? 'Carteira' : 'Conta'} **${c.name}** criado${ehCartao ? '' : 'a'}${detalhe}.`, {}, [c.id]);
+        ? (c.closing_day ? ' · fecha dia ' + c.closing_day + (c.due_day ? ', vence dia ' + c.due_day : '') : ' · diga o dia de fechamento e de vencimento para eu montar as faturas')
+          + (c.credit_limit_cents ? ' · limite ' + dinheiro(c.credit_limit_cents, c.currency) : '')
+          + (c.opening_balance_cents < 0 ? ' · fatura em aberto ' + dinheiro(-c.opening_balance_cents, c.currency) : '')
+        : ' · saldo inicial ' + dinheiro(c.opening_balance_cents, c.currency);
+      const rotulo = ehCartao ? 'Cartão' : c.kind === 'carteira' ? 'Carteira' : 'Conta';
+      return ok('financas_salvar_conta_ou_cartao', c.kind + ' "' + c.name + '" criada',
+        rotulo + ' **' + c.name + '** criado' + (ehCartao ? '' : 'a') + detalhe + '.', {}, [c.id]);
     },
+
 
     async financas_registrar_lancamento(ctx, a) {
       const tipo = a.tipo === 'receita' ? 'receita' : 'despesa';
@@ -213,6 +288,7 @@ VALOR = o valor como o dono falou, ex.: "45,90", "1.200", "mil e duzentos" -> "1
         const l = await inserir(ctx, {
           kind: tipo, amount_cents: p.valor, account_id: conta?.id ?? null, occurred_on: p.data,
           category: categoria(a.categoria), description: descricao, paid: !emAberto, due_on: vence,
+          currency: moedaDe(a.moeda) ?? conta?.currency ?? 'BRL',
           installment_group: grupo, installment_no: n > 1 ? p.no : null, installment_total: n > 1 ? n : null,
         }, 'financas_registrar_lancamento');
         if (l) feitos.push(l);
@@ -266,6 +342,10 @@ VALOR = o valor como o dono falou, ex.: "45,90", "1.200", "mil e duzentos" -> "1
         if (conta) m.account_id = conta.id;
         if (a.categoria) m.category = categoria(a.categoria);
         if (typeof a.ate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(a.ate)) m.until = a.ate;
+        const fim = fimDaFixa(a, ctx.hoje);
+        if (fim.ends_on) { m.ends_on = fim.ends_on; m.total_installments = fim.total_installments; }
+        const moedaFixa = moedaDe(a.moeda);
+        if (moedaFixa) m.currency = moedaFixa;
         if (!Object.keys(m).length) return erro('financas_registrar_fixa', `A conta fixa **${existe.description}** já existe. O que devo mudar?`);
         const nova = await mudar(ctx, 'fin_recurring', existe, m, 'financas_registrar_fixa') as FixaFin | null;
         if (!nova) return erro('financas_registrar_fixa', 'Não consegui salvar a mudança.');
@@ -278,6 +358,7 @@ VALOR = o valor como o dono falou, ex.: "45,90", "1.200", "mil e duzentos" -> "1
         description: descricao, kind: a.tipo === 'receita' ? 'receita' : 'despesa', amount_cents: valor, day_of_month: dia,
         account_id: conta?.id ?? null, category: categoria(a.categoria) ?? 'Contas',
         until: typeof a.ate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(a.ate) ? a.ate : null,
+        currency: moedaDe(a.moeda) ?? 'BRL', ...fimDaFixa(a, ctx.hoje),
       }).select('*').single();
       if (error) return erro('financas_registrar_fixa', `Não consegui criar (${error.message}).`);
       await recibo(ctx.sb, 'financas_registrar_fixa', null, data, 'fin_recurring');
@@ -428,14 +509,19 @@ VALOR = o valor como o dono falou, ex.: "45,90", "1.200", "mil e duzentos" -> "1
       const [cs, ls] = await Promise.all([contas(ctx.sb), lancamentos(ctx.sb)]);
       if (!cs.length) return ok('financas_ver_saldos', '0 contas', 'Ainda não há contas. Diga, por exemplo, "cria a conta Nubank com 1.200" ou "cria o cartão Inter, fecha dia 5 e vence dia 12".');
       const linhas = cs.map((c) => {
+        if (c.kind === 'cartao') {
+          const divida = dividaCartao(c, ls);
+          const uso = usoCartao(divida, c.credit_limit_cents);
+          const disp = uso ? ' · disponível ' + dinheiro(uso.disponivel_cents, c.currency) : '';
+          return '- 💳 **' + c.name + '**: deve ' + dinheiro(divida, c.currency) + disp;
+        }
         const s = saldo(c, ls);
-        return c.kind === 'cartao'
-          ? `- 💳 **${c.name}**: ${s < 0 ? `deve ${reais(-s)}` : reais(s)}`
-          : `- ${c.kind === 'carteira' ? '👛' : '🏦'} **${c.name}**: ${reais(s)}`;
+        return '- ' + (c.kind === 'carteira' ? '👛' : '🏦') + ' **' + c.name + '**: ' + dinheiro(s, c.currency);
       });
-      const total = cs.filter((c) => c.kind !== 'cartao').reduce((t, c) => t + saldo(c, ls), 0);
-      return ok('financas_ver_saldos', `${cs.length} contas`, `**Saldos:**${NL}${linhas.join(NL)}${NL}${NL}Em contas e carteira: **${reais(total)}**.`, { total });
+      const total = cs.filter((c) => c.kind !== 'cartao' && (c.currency ?? 'BRL') === 'BRL').reduce((t, c) => t + saldo(c, ls), 0);
+      return ok('financas_ver_saldos', cs.length + ' contas', '**Saldos:**' + NL + linhas.join(NL) + NL + NL + 'Em contas e carteira, em real: **' + reais(total) + '**.', { total });
     },
+
 
     async financas_ver_fatura(ctx, a) {
       const cs = await contas(ctx.sb);

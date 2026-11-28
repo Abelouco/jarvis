@@ -6,6 +6,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { validarPlano, type Passo } from './regras.ts';
 import { chamarGroqVisao, MODELO_TEXTO_CONTROLE } from '../ia_conversar/modelos_groq.ts';
+import { blocoLicoes, licoesAtivas } from '../ia_conversar/licoes.ts';
 
 const MAX_IMAGEM = 2_000_000;
 
@@ -148,11 +149,15 @@ Deno.serve(async (req) => {
     ]
     : pedido;
 
+  const licoes = await licoesAtivas(sb).catch(() => []);
+  const ensinou = blocoLicoes(licoes, ['computador'], false);
+  const sistema = ensinou.texto ? `${SISTEMA}\n\n${ensinou.texto}` : SISTEMA;
+
   const corpoGroq: Record<string, unknown> = {
     temperature: 0.1,
     max_tokens: 700,
     messages: [
-      { role: 'system', content: SISTEMA },
+      { role: 'system', content: sistema },
       { role: 'user', content: conteudo },
     ],
   };

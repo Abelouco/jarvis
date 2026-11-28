@@ -9,11 +9,17 @@ import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { conversar } from './provedores.ts';
 import { avaliarSensibilidade } from './sensivel.ts';
 import { acharPorNome, falha, recibo, registrar, type ResultadoFerramenta } from './tarefas.ts';
+import { pareceFinancas } from './financas.ts';
+import { pareceEmail } from './email.ts';
+import { pareceComputador } from './computador.ts';
 
-export const ESCOPOS = ['geral', 'tarefas', 'lembretes', 'projetos', 'avisos', 'pesquisa'] as const;
+export const ESCOPOS = ['geral', 'tarefas', 'lembretes', 'projetos', 'avisos', 'pesquisa', 'tela', 'imagens', 'financas', 'computador'] as const;
 export type Escopo = typeof ESCOPOS[number];
 export type TipoLicao = 'evitar' | 'manter';
 export const TETO = 25;
+
+/** Palavras que, sozinhas, não ensinam nada. O teste usa esta lista. */
+export const GENERICAS = ['verifique', 'precisão', 'confirme', 'cuidado', 'atenção', 'detalhes'] as const;
 
 export interface Licao {
   id: string;
@@ -25,9 +31,11 @@ export interface Licao {
   sensitive: boolean;
   created_at: string;
   source_feedback_id: string | null;
+  /** Deslike repetido no mesmo escopo sobe para 'alta' e vai no topo do prompt. */
+  priority?: 'normal' | 'alta' | null;
   deleted_at?: string | null;
 }
-const CAMPOS = 'id, lesson, kind, scope, active, hits, sensitive, created_at, source_feedback_id, deleted_at';
+const CAMPOS = 'id, lesson, kind, scope, active, hits, sensitive, priority, created_at, source_feedback_id, deleted_at';
 
 export async function licoesAtivas(sb: SupabaseClient): Promise<Licao[]> {
   const { data } = await sb.from('assistant_lessons').select(CAMPOS)
@@ -41,45 +49,77 @@ export async function licoesAtivas(sb: SupabaseClient): Promise<Licao[]> {
  */
 export function blocoLicoes(ls: Licao[], escopos: readonly string[], semSensivel: boolean): { texto: string; ids: string[] } {
   const usadas = ls.filter((l) => l.active && escopos.includes(l.scope) && !(semSensivel && l.sensitive));
+  usadas.sort((a, b) => (a.priority === 'alta' ? 0 : 1) - (b.priority === 'alta' ? 0 : 1));
   if (!usadas.length) return { texto: '', ids: [] };
-  const linha = (l: Licao) => `- ${l.kind === 'evitar' ? 'EVITE' : 'MANTENHA'}${l.scope !== 'geral' ? ` (${l.scope})` : ''}: ${l.lesson}`;
+  const linha = (l: Licao) => l.priority === 'alta'
+    ? `- REGRA OBRIGATÓRIA: ${l.lesson}`
+    : `- ${l.kind === 'evitar' ? 'EVITE' : 'MANTENHA'}${l.scope !== 'geral' ? ` (${l.scope})` : ''}: ${l.lesson}`;
   return {
     texto: ['O QUE O DONO TE ENSINOU (pelo like/deslike; siga sempre, vale mais que o estilo padrão acima):', ...usadas.map(linha)].join('\n'),
     ids: usadas.map((l) => l.id),
   };
 }
 
+const semAcento = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+/** True se o texto não tem nenhuma palavra fora de GENERICAS. */
+function soPalavrasGenericas(texto: string): boolean {
+  const ban = new Set(GENERICAS.map((g) => semAcento(g)));
+  const palavras = semAcento(texto).split(/[^a-z0-9]+/).filter((w) => w.length > 2);
+  return palavras.length === 0 || palavras.every((w) => ban.has(w));
+}
+
+const limparFrase = (v: unknown) => String(v ?? '').trim().replace(/\s+/g, ' ');
+
+function escopoDe(v: unknown): Escopo {
+  const esc = String(v ?? 'geral').trim().toLowerCase();
+  return (ESCOPOS as readonly string[]).includes(esc) ? esc as Escopo : 'geral';
+}
+
+/** Lição "evitar" concreta. Vaga ou curta demais devolve null e não é gravada. */
+function licaoConcreta(o: Record<string, unknown>): { lesson: string; scope: Escopo; frase: string } | null {
+  const quando = limparFrase(o.quando);
+  const faca = limparFrase(o.faca).replace(/\.$/, '');
+  const nao = limparFrase(o.nao_faca).replace(/^não\s+/i, '').replace(/\.$/, '');
+  if (quando.length < 12 || faca.length < 12) return null;
+  if (soPalavrasGenericas(quando) || soPalavrasGenericas(faca)) return null;
+  const lesson = `Quando ${quando.replace(/\.$/, '')}: ${faca}. Não ${nao}.`.replace(/\s+/g, ' ').slice(0, 400);
+  return { lesson, scope: escopoDe(o.escopo ?? o.scope), frase: limparFrase(o.frase).slice(0, 300) };
+}
+
 /** Resposta do Groq -> lição válida (ou null). */
 export function normalizarLicao(j: unknown): { lesson: string; scope: Escopo; frase: string } | null {
   if (!j || typeof j !== 'object') return null;
   const o = j as Record<string, unknown>;
-  const lesson = String(o.licao ?? o.lesson ?? '').trim().replace(/\s+/g, ' ').slice(0, 400);
+  if ('quando' in o || 'faca' in o) return licaoConcreta(o);
+  const lesson = limparFrase(o.licao ?? o.lesson).slice(0, 400);
   if (lesson.length < 3) return null;
-  const esc = String(o.escopo ?? o.scope ?? 'geral').trim().toLowerCase();
-  const scope = (ESCOPOS as readonly string[]).includes(esc) ? esc as Escopo : 'geral';
-  const frase = String(o.frase ?? '').trim().replace(/\s+/g, ' ').slice(0, 300);
-  return { lesson, scope, frase };
+  return { lesson, scope: escopoDe(o.escopo ?? o.scope), frase: limparFrase(o.frase).slice(0, 300) };
 }
 
 const lerJson = (t: string) => JSON.parse(t.replace(/^```(?:json)?\s*|\s*```$/g, ''));
 
-const ESCOPO_TXT = 'escopo: "geral" (jeito de conversar/responder), ou "tarefas", "lembretes", "projetos", "avisos" (quando é sobre agir nesses itens), ou "pesquisa" (respostas com pesquisa na web)';
+const ESCOPO_TXT = 'escopo: "geral" (jeito de conversar/responder), ou "tarefas", "lembretes", "projetos", "avisos", "pesquisa", "tela" (descrever a tela), "imagens", "financas", "computador"';
 
 async function escreverEvitar(pergunta: string, resposta: string, motivo: string, manter: Licao[]) {
   const r = await conversar('groq', [
     {
       role: 'system', content: [
         'Você ajuda o assistente J.A.R.V.I.S. a aprender com uma crítica do dono. Leia a pergunta, a resposta criticada e o motivo do dono.',
-        'Escreva UMA lição curta e acionável (máx. 2 frases, em português do Brasil, no imperativo, para o próprio assistente): o que não fazer e o que fazer no lugar. Geral o bastante para valer em casos parecidos, sem citar detalhes que só valem para esta conversa.',
+        'Escreva UMA lição concreta, em português do Brasil, para o próprio assistente. Sem um detalhe que só vale nesta conversa, mas com o fato que muda o jeito de responder.',
         'Não contradiga o que o dono já aprovou (lista MANTER abaixo); se o motivo parecer contradizer, escreva a lição de um jeito compatível.',
-        `Responda só JSON: {"licao": "...", "escopo": "...", "frase": "Entendido, Senhor: ..."} (${ESCOPO_TXT}). "frase" é a confirmação ao dono em UMA linha, começando com "Entendido, Senhor:".`,
-        manter.length ? `MANTER (aprovado pelo dono):\n${manter.map((l) => `- ${l.lesson}`).join('\n')}` : '',
+        'Não use só palavras vagas (verifique, precisão, confirme, cuidado, atenção, detalhes). Se não der para ser concreto, responda {"quando":"","faca":""}.',
+        `Responda só JSON: {"quando":"...","faca":"...","nao_faca":"...","escopo":"...","frase":"Entendido, Senhor: ..."} (${ESCOPO_TXT}).`,
+        'quando: a situação em que a lição vale (mínimo 12 caracteres). faca: o que fazer nessa situação (mínimo 12 caracteres). nao_faca: o que não fazer. "frase" é a confirmação ao dono em UMA linha, começando com "Entendido, Senhor:".',
+                manter.length ? `MANTER (aprovado pelo dono):\n${manter.map((l) => `- ${l.lesson}`).join('\n')}` : '',
       ].filter(Boolean).join('\n'),
     },
     { role: 'user', content: `PERGUNTA DO DONO:\n${pergunta.slice(0, 1500)}\n\nRESPOSTA CRITICADA:\n${resposta.slice(0, 3000)}\n\nMOTIVO DO DONO:\n${motivo}` },
   ], { json: true, temperatura: 0.2, maxTokens: 400 });
   if (!r.ok) throw new Error(r.erro);
-  return normalizarLicao(lerJson(r.texto));
+  const bruto = lerJson(r.texto) as Record<string, unknown> | null;
+  if (!bruto || typeof bruto !== 'object' || !('quando' in bruto) || !('faca' in bruto)) return null;
+  return normalizarLicao(bruto);
 }
 
 async function escreverManter(pares: { pergunta: string; resposta: string }[], existentes: Licao[]) {
@@ -153,6 +193,8 @@ export interface RespostaFeedback {
   rating: 'like' | 'dislike' | null;
   licao?: string;
   frase?: string;
+  /** Resposta nova da mesma pergunta, mostrada embaixo da antiga. */
+  refeito?: string;
 }
 
 /** Like, deslike (com motivo) ou tirar o feedback de uma resposta do J.A.R.V.I.S. Erro = texto para o dono. */
@@ -200,17 +242,76 @@ export async function registrarFeedback(sb: SupabaseClient, p: PedidoFeedback): 
       console.warn('licoes: evitar', e instanceof Error ? e.message : e);
       return null;
     });
-  // Sem IA agora: guarda o motivo do dono como a lição (melhor do que perder).
-  const licao = nova ?? { lesson: `Evite repetir isto, que o dono criticou: ${motivo}`.slice(0, 400), scope: 'geral' as Escopo, frase: '' };
+  if (!nova) return { rating, frase: 'Anotei o deslike. Não consegui tirar uma lição concreta desta vez.' };
   const sensivel = !!msg.sensitive || avaliarSensibilidade(`${pergunta}\n${motivo}`).sensivel;
+  const desde = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const { count } = await sb.from('assistant_lessons').select('id', { count: 'exact', head: true })
+    .eq('kind', 'evitar').eq('scope', nova.scope).gte('created_at', desde).is('deleted_at', null);
+  const repetidos = (count ?? 0) + 1;
+  const priority = repetidos >= 2 ? 'alta' : 'normal';
   const ins = await sb.from('assistant_lessons').insert({
-    lesson: licao.lesson, kind: 'evitar', scope: licao.scope, source_feedback_id: fbId, sensitive: sensivel,
+    lesson: nova.lesson, kind: 'evitar', scope: nova.scope, source_feedback_id: fbId, sensitive: sensivel, priority,
   }).select('id').single();
   if (ins.error) return `Guardei o deslike, mas não a lição (${ins.error.message}).`;
   await sb.from('message_feedback').update({ lesson_id: ins.data.id }).eq('id', fbId);
   await juntarLicoes(sb).catch(() => 0);
-  const frase = licao.frase && /^entendido/i.test(licao.frase) ? licao.frase : `Entendido, Senhor. Daqui para frente: ${licao.lesson}`;
-  return { rating, licao: licao.lesson, frase };
+
+  if (repetidos >= 3) {
+    const aviso = await sb.from('notices').insert({
+      kind: 'revisar',
+      entity_type: 'messages',
+      entity_id: id,
+      title: 'Revisar limitação',
+      body: `Pergunta: ${pergunta.slice(0, 800)}\n\nMotivo: ${motivo}`.slice(0, 2000),
+      reason: `Deslike repetido (${nova.scope}): ${motivo}`.slice(0, 500),
+      priority: 'normal',
+      status: 'enviado',
+      channels: [],
+      dedupe_key: `revisar:${id}`,
+    });
+    if (aviso.error) console.warn('licoes: aviso revisar', aviso.error.message);
+    return {
+      rating,
+      licao: nova.lesson,
+      frase: 'Isso parece limitação técnica minha, não de instrução, Senhor. Registrei para o Claude revisar.',
+    };
+  }
+
+  if (perguntaComAcao(pergunta, msg.content as string)) {
+    return { rating, licao: nova.lesson, frase: 'Anotei. Peça de novo quando quiser.' };
+  }
+
+  const refeito = await refazerResposta(pergunta, { ...nova, priority }).catch((e) => {
+    console.warn('licoes: refazer', e instanceof Error ? e.message : e);
+    return null;
+  });
+  const frase = nova.frase && /^entendido/i.test(nova.frase) ? nova.frase : `Entendido, Senhor. Daqui para frente: ${nova.lesson}`;
+  return { rating, licao: nova.lesson, frase, refeito: refeito ?? undefined };
+}
+
+function perguntaComAcao(pergunta: string, resposta: string): boolean {
+  if (/cf_[A-Za-z0-9_-]{6,}/.test(pergunta) || /cf_[A-Za-z0-9_-]{6,}/.test(resposta)) return true;
+  return pareceFinancas(pergunta) || pareceEmail(pergunta) || pareceComputador(pergunta);
+}
+
+async function refazerResposta(
+  pergunta: string,
+  licao: { lesson: string; scope: Escopo; priority?: string },
+): Promise<string | null> {
+  if (!pergunta.trim()) return null;
+  const bloco = blocoLicoes([{
+    id: 'nova', lesson: licao.lesson, kind: 'evitar', scope: licao.scope, active: true,
+    hits: 0, sensitive: false, created_at: new Date().toISOString(), source_feedback_id: null,
+    priority: licao.priority === 'alta' ? 'alta' : 'normal',
+  }], [licao.scope, 'geral'], false);
+  const r = await conversar('groq', [
+    {
+      role: 'system',
+      content: `Você é o J.A.R.V.I.S. Responda de novo à mesma pergunta, em português do Brasil, seguindo a correção. Não repita o erro.\n\n${bloco.texto}`,
+    },
+    { role: 'user', content: pergunta.slice(0, 1500) },
+  ], { temperatura: 0.3, maxTokens: 700 });
+  return r.ok && r.texto.trim() ? r.texto.trim() : null;
 }
 
 /** A cada 3 likes novos (desde a última lição "manter"), tenta tirar uma lição do que o dono aprovou. */
@@ -257,7 +358,7 @@ async function resolverLicao(sb: SupabaseClient, ref: string): Promise<Licao | s
 const FERRAMENTAS = `
 licoes_listar {}   (o que o J.A.R.V.I.S. aprendeu com o like/deslike e com o que o dono ensinou)
 licoes_esquecer {ref: "número da lista, trecho da lição, ou \\"essa\\" (a última)"}
-licoes_ensinar {licao: "regra no imperativo", tipo?: "evitar"|"manter", escopo?: "geral"|"tarefas"|"lembretes"|"projetos"|"avisos"|"pesquisa"}`;
+licoes_ensinar {licao: "regra no imperativo", tipo?: "evitar"|"manter", escopo?: "geral"|"tarefas"|"lembretes"|"projetos"|"avisos"|"pesquisa"|"tela"|"imagens"|"financas"|"computador"}`;
 
 const REGRAS = [
   '- LIÇÕES (o jeito de o J.A.R.V.I.S. responder e agir) = licoes_*. "o que você aprendeu?" / "quais lições?" -> licoes_listar; "esquece essa lição" / "esquece a 3" -> licoes_esquecer; "daqui pra frente, sempre responda em tópicos" / "de agora em diante não me chame de senhor" -> licoes_ensinar {licao:"...", tipo:"manter" ou "evitar"}. Pedido para lembrar um FATO do dono (gosto, endereço, nome) NÃO é lição: {"acoes": []}.',

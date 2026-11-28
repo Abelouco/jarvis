@@ -195,7 +195,7 @@ async function contasAVencer(uid: string, hoje: string) {
       .eq('user_id', uid).is('deleted_at', null).eq('paid', false).gte('due_on', hoje).lte('due_on', ate),
     sb.from('fin_transactions').select('id, kind, amount_cents, account_id, to_account_id, occurred_on, paid, due_on, category, description, recurring_id')
       .eq('user_id', uid).is('deleted_at', null).not('recurring_id', 'is', null).gte('occurred_on', somarDias(hoje, -31)),
-    sb.from('fin_recurring').select('id, description, kind, amount_cents, day_of_month, active, until, account_id, category')
+    sb.from('fin_recurring').select('id, description, kind, amount_cents, day_of_month, active, until, account_id, category, ends_on, total_installments')
       .eq('user_id', uid).is('deleted_at', null).eq('active', true),
     sb.from('fin_accounts').select('id, name').eq('user_id', uid).is('deleted_at', null).eq('kind', 'cartao'),
   ]);

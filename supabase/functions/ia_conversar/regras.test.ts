@@ -274,7 +274,7 @@ test('avisos: o detector manda para o planejador', () => {
   assert.equal(pareceTarefa('por que você me avisou?', false), true);
 });
 
-import { blocoLicoes, normalizarLicao, type Licao } from './licoes.ts';
+import { blocoLicoes, GENERICAS, normalizarLicao, type Licao } from './licoes.ts';
 
 test('lições: resposta do Groq vira lição válida', () => {
   assert.deepEqual(normalizarLicao({ licao: '  Responda  curto. ', escopo: 'TAREFAS', frase: 'Entendido, Senhor: curto.' }),
@@ -294,6 +294,40 @@ test('lições: bloco do prompt por escopo e sem sensível para o Gemini', () =>
   assert.deepEqual(blocoLicoes(ls, ['geral', 'pesquisa'], true).ids, ['a', 'd']);
   assert.match(blocoLicoes(ls, ['geral', 'pesquisa'], true).texto, /MANTENHA \(pesquisa\): lição d/);
   assert.equal(blocoLicoes(ls, ['avisos'], false).texto, '');
+});
+
+test('lições: lição genérica é rejeitada', () => {
+  const vaga = GENERICAS.join(' ');
+  assert.equal(normalizarLicao({ quando: vaga, faca: vaga, nao_faca: 'errar de novo', escopo: 'geral' }), null);
+  assert.equal(normalizarLicao({ quando: 'verifique', faca: 'confirme os detalhes com atenção', escopo: 'geral' }), null);
+  assert.ok(GENERICAS.includes('verifique') && GENERICAS.includes('precisão') && GENERICAS.includes('atenção'));
+});
+
+test('lições: quando e faça concretos viram o texto certo', () => {
+  const r = normalizarLicao({
+    quando: 'o dono pedir o disponível do cartão',
+    faca: 'desconte a fatura em aberto e as parcelas futuras',
+    nao_faca: 'mostre o limite inteiro',
+    escopo: 'financas',
+    frase: 'Entendido, Senhor: desconto a dívida.',
+  });
+  assert.equal(r?.lesson, 'Quando o dono pedir o disponível do cartão: desconte a fatura em aberto e as parcelas futuras. Não mostre o limite inteiro.');
+  assert.equal(r?.scope, 'financas');
+});
+
+test('lições: prioridade alta aparece primeiro', () => {
+  const l = (id: string, scope: Licao['scope'], sensitive = false): Licao => ({
+    id, lesson: `lição ${id}`, kind: 'evitar', scope, active: true, hits: 0, sensitive, created_at: '2026-11-27', source_feedback_id: null,
+  });
+  const alta = l('z', 'geral');
+  alta.priority = 'alta';
+  alta.lesson = 'cite o número da fatura em aberto';
+  const sensivel = l('s', 'geral', true);
+  sensivel.priority = 'alta';
+  const bloco = blocoLicoes([l('a', 'geral'), alta, sensivel], ['geral'], false);
+  assert.equal(bloco.ids[0], 'z');
+  assert.match(bloco.texto, /REGRA OBRIGATÓRIA: cite o número da fatura em aberto/);
+  assert.deepEqual(blocoLicoes([l('a', 'geral'), sensivel], ['geral'], true).ids, ['a']);
 });
 
 test('lições: o detector manda para o planejador', () => {
@@ -393,8 +427,8 @@ test('e-mail: escolha por critério só aceita números da lista', () => {
 
 // ---------- finanças (Fase 4 · etapa 6) ----------
 import {
-  aVencer, centavos, comparativo, faturaDaCompra, parcelasAtivas, parcelar, periodoDaFatura, porCategoria, reais, resumoMes, saldo, serieMeses, somarMeses, usoCartao,
-  type ContaFin, type LancamentoFin,
+  aVencer, centavos, comparativo, dividaCartao, faturaDaCompra, parcelasAtivas, parcelar, periodoDaFatura, porCategoria, progressoFixa, reais, resumoMes, saldo, serieMeses, somarMeses, usoCartao, vencimentoFixa,
+  type ContaFin, type FixaFin, type LancamentoFin,
 } from './financas_regras.ts';
 
 test('finanças: as cópias das regras são iguais à do core', () => {
@@ -402,6 +436,11 @@ test('finanças: as cópias das regras são iguais à do core', () => {
   const core = corpo('../../../packages/core/src/financas.ts');
   assert.equal(corpo('./financas_regras.ts'), core);
   assert.equal(corpo('../avisos_vigia/financas_regras.ts'), core);
+});
+
+test('finanças: a cópia da lista de bancos é igual à do app', () => {
+  const corpo = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8').replace(/\r/g, '').split('\n').slice(2).join('\n');
+  assert.equal(corpo('./bancos.ts'), corpo('../../../apps/desktop/src/bancos.ts'));
 });
 
 test('finanças: valores em centavos e em reais', () => {
@@ -535,6 +574,41 @@ test('finanças: comparativo e uso do limite do cartão', () => {
   assert.equal(usoCartao(100, null), null);
   assert.equal(usoCartao(100, 0), null);
   assert.equal(usoCartao(100, undefined), null);
+});
+
+test('finanças: dívida do cartão inclui a fatura em aberto e as parcelas futuras', () => {
+  const cartao: ContaFin = {
+    id: 'c', name: 'Nubank', kind: 'cartao', opening_balance_cents: -80000,
+    closing_day: 10, due_day: 17, credit_limit_cents: 300000,
+  };
+  const disp = (ls: LancamentoFin[]) => usoCartao(dividaCartao(cartao, ls), cartao.credit_limit_cents)!.disponivel_cents;
+  assert.equal(disp([]), 220000);
+  const parcelas = parcelar(120000, 10, '2026-11-10');
+  const ls: LancamentoFin[] = parcelas.map((p) => ({
+    id: `p${p.no}`, kind: 'despesa', amount_cents: p.valor, account_id: 'c', to_account_id: null,
+    occurred_on: p.data, paid: false, due_on: null, category: null, description: 'Compra', recurring_id: null,
+  }));
+  assert.equal(disp(ls), 100000);
+  const pago: LancamentoFin = {
+    id: 'pag', kind: 'transferencia', amount_cents: 80000, account_id: 'conta', to_account_id: 'c',
+    occurred_on: '2026-11-17', paid: true, due_on: null, category: null, description: 'Fatura', recurring_id: null,
+  };
+  assert.equal(disp([...ls, pago]), 180000);
+});
+
+test('finanças: conta fixa com fim sai no mês seguinte', () => {
+  const f: FixaFin = {
+    id: 'f', description: 'Financiamento do carro', kind: 'despesa', amount_cents: 90000,
+    day_of_month: 10, active: true, until: null, account_id: null, category: null,
+    ends_on: '2030-11-01', total_installments: 48, created_at: '2026-12-01',
+  };
+  assert.equal(vencimentoFixa(f, '2030-11'), '2030-11-10');
+  assert.equal(vencimentoFixa(f, '2030-12'), null);
+  assert.equal(aVencer([], [f], '2030-12-01', '2030-12-31').length, 0);
+  const prog = progressoFixa(f, '2027-11-15');
+  assert.equal(prog?.total, 48);
+  assert.equal(prog?.termina, '2030-11');
+  assert.equal(prog?.atual, 12);
 });
 
 test('finanças: parcelas ainda em curso', () => {

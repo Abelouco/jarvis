@@ -13,9 +13,9 @@ export type Lancamento = LancamentoFin & {
 };
 export type Fixa = FixaFin & { created_at: string };
 
-const CAMPOS_L = 'id, kind, amount_cents, account_id, to_account_id, occurred_on, paid, due_on, category, description, recurring_id, installment_group, installment_no, installment_total';
-const CAMPOS_C = 'id, name, kind, opening_balance_cents, closing_day, due_day, credit_limit_cents, color';
-const CAMPOS_F = 'id, description, kind, amount_cents, day_of_month, active, until, account_id, category, created_at';
+const CAMPOS_L = 'id, kind, amount_cents, account_id, to_account_id, occurred_on, paid, due_on, category, description, recurring_id, installment_group, installment_no, installment_total, currency';
+const CAMPOS_C = 'id, name, kind, opening_balance_cents, closing_day, due_day, credit_limit_cents, color, currency, brand, bank_id';
+const CAMPOS_F = 'id, description, kind, amount_cents, day_of_month, active, until, account_id, category, created_at, ends_on, total_installments, currency';
 
 export interface NovoLancamento {
   kind: 'despesa' | 'receita';
@@ -27,6 +27,7 @@ export interface NovoLancamento {
   /** false = a pagar (boleto, conta que ainda vence). */
   paid?: boolean;
   parcelas?: number;
+  currency?: string | null;
 }
 
 export interface PainelFinancas {
@@ -36,6 +37,14 @@ export interface PainelFinancas {
   aVencer: ReturnType<typeof aVencer>;
   recentes: Lancamento[];
   fixas: Fixa[];
+  /** Tudo o que entra na dívida do cartão (sem filtro de mês). */
+  todos: Lancamento[];
+}
+
+const MOEDAS_FIN = ['BRL', 'USD', 'EUR', 'GBP', 'JPY', 'CAD', 'AUD', 'CHF', 'ARS', 'CNY'];
+function moedaFin(v: string | null | undefined): string {
+  const s = (v ?? 'BRL').trim().toUpperCase();
+  return MOEDAS_FIN.includes(s) ? s : 'BRL';
 }
 
 export function criarFinancas(sb: SupabaseClient, hoje: () => string) {
@@ -88,6 +97,7 @@ export function criarFinancas(sb: SupabaseClient, hoje: () => string) {
         aVencer: aVencer(todos, fixas, de, fim),
         recentes: doMes.slice(0, 60),
         fixas,
+        todos,
       };
     },
 
@@ -103,6 +113,7 @@ export function criarFinancas(sb: SupabaseClient, hoje: () => string) {
           kind: n.kind, amount_cents: p.valor, description: n.description.trim().slice(0, 200), category: n.category?.trim() || null,
           account_id: n.account_id ?? null, occurred_on: p.data, paid: !emAberto,
           due_on: cartao ? faturaDaCompra(cartao, p.data).vencimento : emAberto ? p.data : null,
+          currency: moedaFin(n.currency),
           installment_group: grupo, installment_no: q > 1 ? p.no : null, installment_total: q > 1 ? q : null,
         }).select(CAMPOS_L).single();
         falhou(error);
@@ -132,6 +143,7 @@ export function criarFinancas(sb: SupabaseClient, hoje: () => string) {
       id?: string; name: string; kind: ContaFin['kind']; opening_balance_cents?: number;
       closing_day?: number | null; due_day?: number | null;
       credit_limit_cents?: number | null; color?: string | null;
+      currency?: string | null; brand?: string | null; bank_id?: string | null;
     }) {
       const cor = typeof c.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(c.color) ? c.color : null;
       const limite = c.kind === 'cartao' && c.credit_limit_cents != null && c.credit_limit_cents >= 0
@@ -143,6 +155,9 @@ export function criarFinancas(sb: SupabaseClient, hoje: () => string) {
       // No cartão, limite e cor entram. Fora dele, ficam vazios. Atualizar sem o campo não apaga o que já estava.
       if (!c.id || c.credit_limit_cents !== undefined) linha.credit_limit_cents = c.kind === 'cartao' ? limite : null;
       if (!c.id || c.color !== undefined) linha.color = c.kind === 'cartao' ? cor : null;
+      if (!c.id || c.currency) linha.currency = moedaFin(c.currency);
+      if (!c.id || c.brand !== undefined) linha.brand = c.kind === 'cartao' ? (c.brand || null) : null;
+      if (!c.id || c.bank_id !== undefined) linha.bank_id = c.kind === 'conta' ? (c.bank_id || null) : null;
       if (c.id) return mudar('fin_accounts', c.id, linha, 'financas_salvar_conta_ou_cartao');
       const { data, error } = await sb.from('fin_accounts').insert(linha).select(CAMPOS_C).single();
       falhou(error);
@@ -153,10 +168,15 @@ export function criarFinancas(sb: SupabaseClient, hoje: () => string) {
       await mudar('fin_accounts', id, { deleted_at: new Date().toISOString() }, 'financas_apagar');
     },
 
-    async salvarFixa(f: { description: string; amount_cents: number; day_of_month: number; kind?: 'despesa' | 'receita'; account_id?: string | null; category?: string | null }) {
+    async salvarFixa(f: {
+      description: string; amount_cents: number; day_of_month: number; kind?: 'despesa' | 'receita';
+      account_id?: string | null; category?: string | null; currency?: string | null;
+      ends_on?: string | null; total_installments?: number | null;
+    }) {
       const { data, error } = await sb.from('fin_recurring').insert({
         description: f.description.trim().slice(0, 200), amount_cents: f.amount_cents, day_of_month: f.day_of_month,
         kind: f.kind ?? 'despesa', account_id: f.account_id ?? null, category: f.category?.trim() || 'Contas',
+        currency: moedaFin(f.currency), ends_on: f.ends_on ?? null, total_installments: f.total_installments ?? null,
       }).select(CAMPOS_F).single();
       falhou(error);
       await recibo('financas_registrar_fixa', 'fin_recurring', null, data as Fixa);

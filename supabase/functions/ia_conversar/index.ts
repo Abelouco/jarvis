@@ -298,7 +298,10 @@ Deno.serve(async (req) => {
   if (pareceTarefa(texto, !!pendente) || (await sessaoControleAtiva(sb)) !== null) {
     const hoje = hojeSP();
     const [abertas, contextoBase] = await Promise.all([carregarAbertas(sb), contextoExtensoes(sb)]);
-    const ensinou = blocoLicoes(licoes, ['geral', 'tarefas', 'lembretes', 'projetos', 'avisos'], !conversaSensivel);
+    const escoposPlano = ['geral', 'tarefas', 'lembretes', 'projetos', 'avisos'];
+    if (pareceFinancas(texto) || /itens das finan|lançamento/.test(pendente ?? '')) escoposPlano.push('financas');
+    if (pareceComputador(texto)) escoposPlano.push('computador');
+    const ensinou = blocoLicoes(licoes, escoposPlano, !conversaSensivel);
     const contexto = [contextoBase, ensinou.texto].filter(Boolean).join('\n\n');
     // E-mail, finanças e a tela do PC são sempre sensíveis: o planejador fica só no Groq (nunca Gemini).
     const sobreEmail = pareceEmail(texto) || /enviar este e-mail|e-mails? para a lixeira/.test(pendente ?? '')
@@ -339,7 +342,7 @@ Deno.serve(async (req) => {
   const contagens = new Map<boolean, Promise<string>>();
   const sistemaPara = async (provedor: NomeProvedor, pesquisando = false) => {
     const bloco = blocoMemoria(memorias, provedor === 'gemini' || pesquisando);
-    const ensinou = blocoLicoes(licoes, pesquisando || rotaPrompt === 'pesquisa' ? ['geral', 'pesquisa'] : ['geral'], provedor === 'gemini');
+    const ensinou = blocoLicoes(licoes, pesquisando || rotaPrompt === 'pesquisa' ? ['geral', 'pesquisa', 'imagens'] : ['geral'], provedor === 'gemini');
     ensinou.ids.forEach((id) => usadas.add(id));
     let base = promptSistema(rotaPrompt, pesquisando, nosDeMemoria ?? 0, app)
       + (bloco ? `\n\n${bloco}` : '') + (ensinou.texto ? `\n\n${ensinou.texto}` : '');
