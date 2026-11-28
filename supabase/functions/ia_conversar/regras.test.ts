@@ -646,3 +646,12 @@ test('autoconhecimento: pergunta sobre o próprio núcleo e o próprio app', () 
   assert.ok(SOBRE_O_NUCLEO.length <= 900, String(SOBRE_O_NUCLEO.length));
 });
 
+import { PEDE_IMAGEM } from './busca.ts';
+
+test('pesquisa: imagem só quando o dono pede', () => {
+  const pede = (t: string) => PEDE_IMAGEM.test(normalizar(t));
+  assert.equal(pede('me mostre o mapa das cavernas'), true);
+  assert.equal(pede('foto do castelo de Neuschwanstein'), true);
+  assert.equal(pede('Quais itens são necessários para se fazer uma sela em Medieval Dynasty?'), false);
+  assert.equal(pede('qual a capital da França?'), false);
+});

@@ -12,7 +12,7 @@ import {
   conversar, pesquisarGemini, pesquisarGroq, temChave, type Fonte, type MensagemIA, type NomeProvedor,
 } from './provedores.ts';
 import { aprender, blocoMemoria, lembrar } from './memoria.ts';
-import { blocoTrechos, buscar, fontesDe, lerResultados, temBusca, type Imagem, type PesquisaAnterior, type Trecho } from './busca.ts';
+import { blocoTrechos, buscar, fontesDe, lerResultados, PEDE_IMAGEM, temBusca, type Imagem, type PesquisaAnterior, type Trecho } from './busca.ts';
 import { pronunciasEnsinadas, resumoFalado } from './fala.ts';
 import './lembretes.ts'; // registra as ferramentas de lembretes no planejador
 import './projetos.ts'; // idem, projetos
@@ -66,6 +66,7 @@ function promptSistema(rota: Rota, pesquisando = false, nosDeMemoria = 0, app = 
         '- Responda SOMENTE com o que os resultados confirmam. Não complete lacunas com conhecimento próprio nem suposições.',
         '- Confirme cada informação importante em pelo menos 2 fontes independentes; cite os números das fontes entre colchetes no fim da frase, ex.: [1][3]. Se só uma fonte disser, escreva "segundo uma fonte [n]". Se as fontes divergirem, mostre a divergência.',
         '- Se os resultados não responderem a pergunta, diga claramente que não encontrou nas fontes, em vez de chutar, e sugira como o dono pode verificar.',
+        '- Se os trechos tiverem a resposta, mesmo em inglês, use-a e traduza. Só diga que não encontrou quando nenhum trecho tiver a informação.',
         '- Para jogos e produtos, use os nomes exatos de itens, menus e materiais como aparecem nas fontes (e o nome em inglês entre parênteses quando o jogo for em inglês).',
         '- Não escreva lista de links nem seção de fontes: o app mostra as fontes embaixo da resposta.',
         '- Se o dono pediu imagem, mapa ou foto, diga em uma frase o que as imagens abaixo mostram; elas aparecem sozinhas na tela. Nunca escreva URL de imagem nem bloco de código com link.',
@@ -364,6 +365,10 @@ Deno.serve(async (req) => {
   const bloqueadoAte = new Map((bloqueios ?? []).map((b) => [b.provider as NomeProvedor, b.blocked_until as string]));
 
   const inicio = Date.now();
+  let msPlano = 0;
+  let msBusca = 0;
+  let tResposta = inicio;
+  let pedidoComPesquisa = false;
   const erros: string[] = [];
   let menorEspera = 0;
   let resposta: { provedor: NomeProvedor; texto: string; modelo: string; fontes?: Fonte[]; imagens?: Imagem[] } | null = null;
@@ -388,12 +393,22 @@ Deno.serve(async (req) => {
       if (data) await sb.from('web_searches').update({ reused: (data.reused ?? 0) + 1 }).eq('id', id);
       return lerResultados(data?.results);
     };
-    const { trechos, imagens, creditos, consultas, reusada } = await buscar(conversa, (anteriores ?? []) as PesquisaAnterior[], carregar)
+    const querImagens = PEDE_IMAGEM.test(normalizar(texto));
+    const { trechos, imagens, creditos, consultas, reusada, tempos } = await buscar(
+      conversa, (anteriores ?? []) as PesquisaAnterior[], carregar, { imagens: querImagens },
+    )
       .catch((e) => {
         erros.push(`busca: ${e instanceof Error ? e.message : e}`);
         pesquisaFalhou = true;
-        return { trechos: [] as Trecho[], imagens: [] as Imagem[], creditos: 0, consultas: [] as string[], reusada: null };
+        return {
+          trechos: [] as Trecho[], imagens: [] as Imagem[], creditos: 0, consultas: [] as string[], reusada: null,
+          tempos: { plano: 0, busca: 0 },
+        };
       });
+    pedidoComPesquisa = true;
+    msPlano = tempos.plano;
+    msBusca = tempos.busca;
+    tResposta = Date.now();
     if (creditos) await registrarUso(sb, userId, 'tavily', creditos, creditos);
     if (reusada) console.log('ia_conversar: pesquisa reaproveitada', reusada);
     if (trechos.length) {
@@ -500,7 +515,18 @@ Deno.serve(async (req) => {
   if (await interrompida()) return descartada();
 
   // Pergunta feita por voz: além da resposta completa (tela), um resumo curto para falar.
-  const falaPronta = corpo.voz ? pronunciasEnsinadas(sb).catch(() => []).then((p) => resumoFalado(texto, resposta!.texto, p)).catch(() => null) : Promise.resolve(null);
+  // O app lê `fala` neste mesmo retorno, então a tela espera o resumo. Ele corre em paralelo com o salvamento.
+  const msResposta = pedidoComPesquisa ? Date.now() - tResposta : 0;
+  let msFala = 0;
+  const falaPronta = corpo.voz
+    ? (async () => {
+        const t = Date.now();
+        const p = await pronunciasEnsinadas(sb).catch(() => [] as string[]);
+        const fala = await resumoFalado(texto, resposta!.texto, p).catch(() => null);
+        msFala = Date.now() - t;
+        return fala;
+      })()
+    : Promise.resolve(null);
 
   const salva = await sb.from('messages')
     .insert({
@@ -526,5 +552,9 @@ Deno.serve(async (req) => {
     else await tarefa;
   }
 
-  return responder(200, { mensagem: salva.data, fala: await falaPronta });
+  const fala = await falaPronta;
+  if (pedidoComPesquisa) {
+    console.log('tempo', { plano: msPlano, busca: msBusca, resposta: msResposta, fala: msFala, total: Date.now() - inicio });
+  }
+  return responder(200, { mensagem: salva.data, fala });
 });

@@ -1,9 +1,17 @@
 // Pesquisa na web pelo Tavily (grátis: 1.000 créditos/mês, sem cartão). Secret: TAVILY_API_KEY.
-// Busca básica = 1 crédito (a avançada custaria 2). Cada pergunta faz 2 buscas básicas = 2 créditos.
+// Busca avançada = 2 créditos. Cada pergunta faz até 2 buscas = até 4 créditos.
+// Imagem só entra quando o dono pede: include_images deixa o Tavily mais lento.
 // Os serviços grátis do Gemini e do Groq não oferecem busca na conta gratuita, então a busca
 // é feita aqui e a IA só escreve a resposta a partir dos trechos encontrados.
 import type { Fonte, MensagemIA } from './provedores.ts';
 import { conversar } from './provedores.ts';
+
+/**
+ * Pedido de imagem, mapa ou foto. Aplicar sobre o texto já passado em `normalizar`
+ * (sem acento, minúsculas). Só a mensagem atual do dono.
+ */
+export const PEDE_IMAGEM =
+  /\b(imagem|imagens|foto|fotos|figura|ilustracao|mapa|mapas|print|screenshot|desenho|wallpaper|papel de parede|logo|mostr(a|e|ar) (como|a cara|o visual)|como (e|eh) (a cara|o visual)|aparencia)\b/;
 
 export interface Trecho {
   titulo: string;
@@ -67,7 +75,24 @@ export function temBusca(): boolean {
   return !!Deno.env.get('TAVILY_API_KEY');
 }
 
-async function tavily(consulta: string): Promise<{ trechos: Trecho[]; imagens: Imagem[] }> {
+/** Cada trecho vai cortado; a soma enviada ao modelo não passa daqui. */
+const LIMITE_TRECHO = 2_000;
+const LIMITE_MODELO = 14_000;
+
+function limitarTrechos(lista: Trecho[]): Trecho[] {
+  const out: Trecho[] = [];
+  let usado = 0;
+  for (const t of lista) {
+    if (usado >= LIMITE_MODELO) break;
+    const conteudo = t.conteudo.slice(0, Math.min(LIMITE_TRECHO, LIMITE_MODELO - usado));
+    if (!conteudo) break;
+    usado += conteudo.length;
+    out.push(conteudo === t.conteudo ? t : { ...t, conteudo });
+  }
+  return out;
+}
+
+async function tavily(consulta: string, imagens: boolean): Promise<{ trechos: Trecho[]; imagens: Imagem[] }> {
   const chave = Deno.env.get('TAVILY_API_KEY');
   if (!chave) return { trechos: [], imagens: [] };
   const r = await fetch('https://api.tavily.com/search', {
@@ -75,14 +100,14 @@ async function tavily(consulta: string): Promise<{ trechos: Trecho[]; imagens: I
     headers: { Authorization: `Bearer ${chave}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       query: consulta.slice(0, 380),
-      search_depth: 'basic',
-      max_results: 6,
+      search_depth: 'advanced',
+      chunks_per_source: 3,
+      max_results: 5,
       include_answer: false,
       include_raw_content: false,
-      include_images: true,
-      include_image_descriptions: true,
+      ...(imagens ? { include_images: true, include_image_descriptions: true } : {}),
     }),
-    signal: AbortSignal.timeout(15_000),
+    signal: AbortSignal.timeout(10_000),
   });
   if (!r.ok) throw new Error(`tavily ${r.status}: ${(await r.text()).slice(0, 200)}`);
   const json = await r.json();
@@ -91,9 +116,9 @@ async function tavily(consulta: string): Promise<{ trechos: Trecho[]; imagens: I
     .map((x: { title?: string; url: string; content: string }) => ({
       titulo: (x.title ?? '').slice(0, 140),
       url: x.url,
-      conteudo: x.content.slice(0, 1400),
+      conteudo: x.content.slice(0, LIMITE_TRECHO),
     }));
-  return { trechos, imagens: filtrarImagens(json?.images) };
+  return { trechos, imagens: imagens ? filtrarImagens(json?.images) : [] };
 }
 
 /** Pesquisa já feita antes (tabela web_searches), candidata a ser reaproveitada. */
@@ -132,6 +157,7 @@ async function planejar(historico: MensagemIA[], anteriores: PesquisaAnterior[])
         'Você planeja a pesquisa na web para responder a pergunta do dono.',
         'Responda SOMENTE JSON: {"reusar": número ou null, "pt": "consulta em português", "en": "consulta em inglês"}.',
         'Consultas curtas e específicas (nomes próprios exatos, sem palavras de enchimento). Use o contexto só para entender a quem a pergunta se refere.',
+        'Para jogos, produtos e tecnologia, a segunda consulta é em inglês com os termos originais (ex.: "Medieval Dynasty saddle recipe").',
         'REUSAR: se uma das PESQUISAS ANTERIORES já buscou exatamente o mesmo assunto e a mesma dúvida (mesmo jogo/produto/tema, mesma coisa perguntada, mesmo que com outras palavras), ponha o número dela em "reusar".',
         'Só reuse informação que não muda com o tempo (como algo funciona num jogo, receitas, tutoriais, história, ciência). NUNCA reuse para notícias, preços, clima, placares, cotações, lançamentos, versões ou atualizações, a não ser que a pesquisa anterior seja de hoje.',
         'Se a pergunta pede algo a mais ou diferente do que a anterior buscou, não reuse. Na dúvida, "reusar": null.',
@@ -160,44 +186,56 @@ async function planejar(historico: MensagemIA[], anteriores: PesquisaAnterior[])
 
 export interface ResultadoBusca {
   trechos: Trecho[];
-  /** Até 4 imagens https. Pesquisa reaproveitada sem imagens devolve []. */
+  /** Até 4 imagens https. Sem pedido de imagem, devolve []. */
   imagens: Imagem[];
-  /** Créditos do Tavily gastos (0 quando reaproveitou). */
+  /** Créditos do Tavily gastos (0 quando reaproveitou). Avançada = 2 por consulta que deu certo. */
   creditos: number;
   consultas: string[];
   /** id da pesquisa anterior reaproveitada, se foi o caso. */
   reusada: string | null;
+  /** ms do plano (Groq) e da ida ao Tavily (ou da leitura reaproveitada). */
+  tempos: { plano: number; busca: number };
 }
 
 /**
  * Pesquisa (ou reaproveita uma pesquisa anterior) e junta os trechos, sem repetir endereço.
- * `carregar` busca os trechos e as imagens guardados de uma pesquisa anterior.
+ * `imagens`: só então o Tavily devolve figura. Pesquisa reaproveitada sem esse pedido
+ * descarta as imagens guardadas. `carregar` lê os trechos e as imagens de uma pesquisa anterior.
  */
 export async function buscar(
   historico: MensagemIA[],
   anteriores: PesquisaAnterior[] = [],
   carregar?: (id: string) => Promise<{ trechos: Trecho[]; imagens: Imagem[] } | null>,
+  opcoes: { imagens: boolean } = { imagens: false },
 ): Promise<ResultadoBusca> {
+  const querImagens = opcoes.imagens;
+  const tPlano = Date.now();
   const plano = await planejar(historico, anteriores);
+  const msPlano = Date.now() - tPlano;
   if (!plano.consultas.length) {
-    return { trechos: [], imagens: [], creditos: 0, consultas: [], reusada: null };
+    return { trechos: [], imagens: [], creditos: 0, consultas: [], reusada: null, tempos: { plano: msPlano, busca: 0 } };
   }
+  const tBusca = Date.now();
   if (plano.reusar !== null && carregar) {
     const anterior = anteriores[plano.reusar]!;
     const guardados = await carregar(anterior.id).catch(() => null);
-    if (guardados?.trechos.length) {
+    // Pediu imagem e a pesquisa guardada não tem: busca de novo, senão a tela fica sem figura.
+    if (guardados?.trechos.length && (!querImagens || guardados.imagens.length > 0)) {
       return {
-        trechos: guardados.trechos,
-        imagens: guardados.imagens,
+        trechos: limitarTrechos(guardados.trechos),
+        imagens: querImagens ? guardados.imagens : [],
         creditos: 0,
         consultas: plano.consultas,
         reusada: anterior.id,
+        tempos: { plano: msPlano, busca: Date.now() - tBusca },
       };
     }
   }
   const qs = plano.consultas;
-  const resultados = await Promise.allSettled(qs.map((q) => tavily(q)));
-  const creditos = resultados.filter((r) => r.status === 'fulfilled').length;
+  // As duas consultas vão juntas: uma não espera a outra.
+  const resultados = await Promise.allSettled(qs.map((q) => tavily(q, querImagens)));
+  const msBusca = Date.now() - tBusca;
+  const creditos = resultados.filter((r) => r.status === 'fulfilled').length * 2;
   const vistos = new Set<string>();
   const trechos: Trecho[] = [];
   const imagens: Imagem[] = [];
@@ -218,7 +256,14 @@ export async function buscar(
       imagens.push(img);
     }
   }
-  return { trechos: trechos.slice(0, 10), imagens, creditos, consultas: qs, reusada: null };
+  return {
+    trechos: limitarTrechos(trechos.slice(0, 10)),
+    imagens,
+    creditos,
+    consultas: qs,
+    reusada: null,
+    tempos: { plano: msPlano, busca: msBusca },
+  };
 }
 
 /** Bloco com os trechos numerados, para a IA responder só com base neles. */
