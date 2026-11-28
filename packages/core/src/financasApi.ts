@@ -6,11 +6,15 @@ import {
   type ContaFin, type FixaFin, type LancamentoFin,
 } from './financas';
 
-export type Lancamento = LancamentoFin & { installment_no: number | null; installment_total: number | null };
+export type Lancamento = LancamentoFin & {
+  installment_group: string | null;
+  installment_no: number | null;
+  installment_total: number | null;
+};
 export type Fixa = FixaFin & { created_at: string };
 
-const CAMPOS_L = 'id, kind, amount_cents, account_id, to_account_id, occurred_on, paid, due_on, category, description, recurring_id, installment_no, installment_total';
-const CAMPOS_C = 'id, name, kind, opening_balance_cents, closing_day, due_day';
+const CAMPOS_L = 'id, kind, amount_cents, account_id, to_account_id, occurred_on, paid, due_on, category, description, recurring_id, installment_group, installment_no, installment_total';
+const CAMPOS_C = 'id, name, kind, opening_balance_cents, closing_day, due_day, credit_limit_cents, color';
 const CAMPOS_F = 'id, description, kind, amount_cents, day_of_month, active, until, account_id, category, created_at';
 
 export interface NovoLancamento {
@@ -124,11 +128,21 @@ export function criarFinancas(sb: SupabaseClient, hoje: () => string) {
       await mudar('fin_transactions', id, { deleted_at: new Date().toISOString() }, 'financas_apagar');
     },
 
-    async salvarConta(c: { id?: string; name: string; kind: ContaFin['kind']; opening_balance_cents?: number; closing_day?: number | null; due_day?: number | null }) {
-      const linha = {
+    async salvarConta(c: {
+      id?: string; name: string; kind: ContaFin['kind']; opening_balance_cents?: number;
+      closing_day?: number | null; due_day?: number | null;
+      credit_limit_cents?: number | null; color?: string | null;
+    }) {
+      const cor = typeof c.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(c.color) ? c.color : null;
+      const limite = c.kind === 'cartao' && c.credit_limit_cents != null && c.credit_limit_cents >= 0
+        ? Math.round(c.credit_limit_cents) : null;
+      const linha: Record<string, unknown> = {
         name: c.name.trim().slice(0, 80), kind: c.kind, opening_balance_cents: c.opening_balance_cents ?? 0,
         closing_day: c.kind === 'cartao' ? c.closing_day ?? null : null, due_day: c.kind === 'cartao' ? c.due_day ?? null : null,
       };
+      // No cartão, limite e cor entram. Fora dele, ficam vazios. Atualizar sem o campo não apaga o que já estava.
+      if (!c.id || c.credit_limit_cents !== undefined) linha.credit_limit_cents = c.kind === 'cartao' ? limite : null;
+      if (!c.id || c.color !== undefined) linha.color = c.kind === 'cartao' ? cor : null;
       if (c.id) return mudar('fin_accounts', c.id, linha, 'financas_salvar_conta_ou_cartao');
       const { data, error } = await sb.from('fin_accounts').insert(linha).select(CAMPOS_C).single();
       falhou(error);

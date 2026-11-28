@@ -135,7 +135,7 @@ function mesPedido(a: Record<string, unknown>, hoje: string): string {
 
 registrar({
   ferramentas: `
-financas_salvar_conta_ou_cartao {nome, tipo?: "conta"|"cartao"|"carteira", saldo_inicial?: VALOR, fechamento?: dia, vencimento?: dia}
+financas_salvar_conta_ou_cartao {nome, tipo?: "conta"|"cartao"|"carteira", saldo_inicial?: VALOR, fechamento?: dia, vencimento?: dia, limite?: VALOR}
 financas_registrar_lancamento {tipo: "despesa"|"receita", valor: VALOR, descricao, categoria?, conta?: "nome da conta ou cartão", QUANDO?, pago?: false, parcelas?: número}
 financas_registrar_transferencia {valor: VALOR, de: "conta", para: "conta", QUANDO?}
 financas_registrar_fixa {descricao, valor: VALOR, dia_mes: número, tipo?: "despesa"|"receita", conta?, categoria?, ate?: "AAAA-MM-DD"}   (conta fixa: todo mês; se já existe com esse nome, muda)
@@ -149,7 +149,7 @@ financas_ver_lancamentos {termo?, categoria?, mes?: "AAAA-MM"|"passado"}
 VALOR = o valor como o dono falou, ex.: "45,90", "1.200", "mil e duzentos" -> "1200", "R$ 30" -> "30"`,
   regras: [
     '- FINANÇAS: "gastei 45 no mercado" -> financas_registrar_lancamento {tipo:"despesa", valor:"45", descricao:"Mercado", categoria:"Mercado"}. "recebi o salário de 5 mil" -> receita. Descrição curta com maiúscula; categoria de 1 palavra quando der (Mercado, Transporte, Moradia, Lazer, Saúde, Contas, Salário...). Não invente conta: só passe conta se o dono disser.',
-    '- "no cartão X"/"no crédito do X" = conta:"X". "em 3x"/"parcelado em 3" = parcelas:3. "vou pagar dia 10"/"boleto pra dia 10" = pago:false com o dia em QUANDO.',
+    '- "no cartão X"/"no crédito do X" = conta:"X". "em 3x"/"parcelado em 3" = parcelas:3. "vou pagar dia 10"/"boleto pra dia 10" = pago:false com o dia em QUANDO. "limite de 5 mil" no cartão = limite:"5000".',
     '- "todo mês"/"conta fixa"/"mensalidade" = financas_registrar_fixa com dia_mes. "paguei a luz"/"paguei o aluguel" = financas_marcar_pago {refs:["luz"]}. "paguei a fatura do Nubank" = financas_marcar_pago {fatura:"Nubank"}.',
     '- "quanto gastei esse mês?"/"como estão minhas finanças?" -> financas_ver_mes. "quanto tenho?"/"saldo" -> financas_ver_saldos. "quanto gastei com Uber?" -> financas_ver_lancamentos {termo:"Uber"}.',
   ],
@@ -169,6 +169,11 @@ VALOR = o valor como o dono falou, ex.: "45,90", "1.200", "mil e duzentos" -> "1
       if (dia(a.fechamento)) m.closing_day = dia(a.fechamento);
       if (dia(a.vencimento)) m.due_day = dia(a.vencimento);
       const ehCartao = (tipo ?? existe?.kind) === 'cartao';
+      if (ehCartao && a.limite !== undefined && a.limite !== null && String(a.limite).trim() !== '') {
+        const lim = centavos(a.limite);
+        if (!lim) return erro('financas_salvar_conta_ou_cartao', 'Qual é o limite do cartão? Ex.: 5.000');
+        m.credit_limit_cents = lim;
+      }
       if (existe) {
         if (!Object.keys(m).length) return erro('financas_salvar_conta_ou_cartao', `A conta **${existe.name}** já existe. O que devo mudar nela?`);
         const nova = await mudar(ctx, 'fin_accounts', existe, m, 'financas_salvar_conta_ou_cartao');
@@ -176,12 +181,13 @@ VALOR = o valor como o dono falou, ex.: "45,90", "1.200", "mil e duzentos" -> "1
         return ok('financas_salvar_conta_ou_cartao', `conta "${nome}" atualizada`, `Atualizei **${existe.name}**.`, {}, [existe.id]);
       }
       const { data, error } = await ctx.sb.from('fin_accounts').insert({ name: nome, kind: tipo ?? 'conta', ...m })
-        .select('id, name, kind, opening_balance_cents, closing_day, due_day').single();
+        .select('id, name, kind, opening_balance_cents, closing_day, due_day, credit_limit_cents').single();
       if (error) return erro('financas_salvar_conta_ou_cartao', `Não consegui criar (${error.message}).`);
       await recibo(ctx.sb, 'financas_salvar_conta_ou_cartao', null, data, 'fin_accounts');
       const c = data as ContaFin;
       const detalhe = c.kind === 'cartao'
         ? (c.closing_day ? ` · fecha dia ${c.closing_day}${c.due_day ? `, vence dia ${c.due_day}` : ''}` : ' · diga o dia de fechamento e de vencimento para eu montar as faturas')
+          + (c.credit_limit_cents ? ` · limite ${reais(c.credit_limit_cents)}` : '')
         : ` · saldo inicial ${reais(c.opening_balance_cents)}`;
       return ok('financas_salvar_conta_ou_cartao', `${c.kind} "${c.name}" criada`,
         `${ehCartao ? 'Cartão' : c.kind === 'carteira' ? 'Carteira' : 'Conta'} **${c.name}** criado${ehCartao ? '' : 'a'}${detalhe}.`, {}, [c.id]);

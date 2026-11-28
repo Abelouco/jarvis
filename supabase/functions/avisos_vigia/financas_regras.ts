@@ -9,6 +9,10 @@ export interface ContaFin {
   opening_balance_cents: number;
   closing_day: number | null;
   due_day: number | null;
+  /** Teto do cartão, em centavos. Ausente ou null = sem limite. */
+  credit_limit_cents?: number | null;
+  /** Cor do cartão na tela, no formato #RRGGBB. */
+  color?: string | null;
 }
 
 export interface LancamentoFin {
@@ -180,4 +184,97 @@ export function aVencer(lancs: LancamentoFin[], fixas: FixaFin[], de: string, at
     }
   }
   return itens.sort((a, b) => a.vence.localeCompare(b.vence));
+}
+
+/** Despesas do mês por categoria, da maior para a menor. Sem categoria vira "Outros"; acima de 6, o resto também. */
+export function porCategoria(lancamentos: LancamentoFin[], mes: string): { categoria: string; cents: number; pct: number }[] {
+  const mapa = new Map<string, number>();
+  for (const l of lancamentos) {
+    if (l.kind !== 'despesa' || mesDe(l.occurred_on) !== mes) continue;
+    const c = l.category?.trim() || 'Outros';
+    mapa.set(c, (mapa.get(c) ?? 0) + l.amount_cents);
+  }
+  const ordenadas = [...mapa.entries()]
+    .map(([categoria, cents]) => ({ categoria, cents }))
+    .sort((a, b) => b.cents - a.cents || a.categoria.localeCompare(b.categoria, 'pt-BR'));
+  let itens = ordenadas;
+  if (ordenadas.length > 6) {
+    const cauda = ordenadas.slice(5);
+    const cabeca = ordenadas.slice(0, 5).filter((i) => i.categoria !== 'Outros');
+    const ja = ordenadas.slice(0, 5).find((i) => i.categoria === 'Outros')?.cents ?? 0;
+    const cents = ja + cauda.reduce((s, i) => s + i.cents, 0);
+    itens = [...cabeca, { categoria: 'Outros', cents }]
+      .sort((a, b) => b.cents - a.cents || a.categoria.localeCompare(b.categoria, 'pt-BR'));
+  }
+  const total = itens.reduce((s, i) => s + i.cents, 0);
+  return itens.map((i) => ({ ...i, pct: total > 0 ? Math.round((i.cents * 100) / total) : 0 }));
+}
+
+/** Os n meses até mesFinal ("AAAA-MM"), do mais antigo ao mais novo. Mês sem lançamento entra com zero. */
+export function serieMeses(lancamentos: LancamentoFin[], mesFinal: string, n = 6): { mes: string; receitas: number; despesas: number }[] {
+  const q = Math.max(1, Math.floor(n));
+  const saida: { mes: string; receitas: number; despesas: number }[] = [];
+  for (let i = q - 1; i >= 0; i--) {
+    const mes = mesDe(somarMeses(`${mesFinal}-01`, -i));
+    const r = resumoMes(lancamentos, mes);
+    saida.push({ mes, receitas: r.receitas, despesas: r.despesas });
+  }
+  return saida;
+}
+
+/** Diferença do mês atual para o anterior. Se o anterior for 0, pct fica null. */
+export function comparativo(atual: number, anterior: number): { delta_cents: number; pct: number | null } {
+  const delta_cents = atual - anterior;
+  if (anterior === 0) return { delta_cents, pct: null };
+  return { delta_cents, pct: Math.round((delta_cents / anterior) * 100) };
+}
+
+/** Quanto da fatura cabe no limite. Sem limite (null ou 0), devolve null. */
+export function usoCartao(fatura_cents: number, limite_cents: number | null | undefined): { pct: number; disponivel_cents: number } | null {
+  if (limite_cents == null || limite_cents <= 0) return null;
+  return { pct: Math.round((fatura_cents / limite_cents) * 100), disponivel_cents: limite_cents - fatura_cents };
+}
+
+/**
+ * Compras parceladas ainda em curso. parcela_atual = a última com data <= hoje
+ * (ou a primeira, se nenhuma chegou). restante = a soma das parcelas seguintes.
+ * Some quando a última parcela já passou.
+ */
+export function parcelasAtivas(
+  lancamentos: {
+    description: string; amount_cents: number; occurred_on: string;
+    installment_group?: string | null; installment_no?: number | null; installment_total?: number | null;
+  }[],
+  hoje: string,
+): { descricao: string; parcela_atual: number; total_parcelas: number; valor_parcela_cents: number; restante_cents: number }[] {
+  const grupos = new Map<string, typeof lancamentos>();
+  for (const l of lancamentos) {
+    if (!l.installment_group || (l.installment_total ?? 0) < 2) continue;
+    const arr = grupos.get(l.installment_group) ?? [];
+    arr.push(l);
+    grupos.set(l.installment_group, arr);
+  }
+  const saida: { descricao: string; parcela_atual: number; total_parcelas: number; valor_parcela_cents: number; restante_cents: number; quando: string }[] = [];
+  for (const itens of grupos.values()) {
+    itens.sort((a, b) => (a.installment_no ?? 0) - (b.installment_no ?? 0) || a.occurred_on.localeCompare(b.occurred_on));
+    const total = itens.reduce((m, i) => Math.max(m, i.installment_total ?? 0), 0);
+    const ultimoNo = itens.reduce((m, i) => Math.max(m, i.installment_no ?? 0), 0);
+    const ultimaData = itens.reduce((m, i) => (i.occurred_on > m ? i.occurred_on : m), '');
+    if (ultimaData < hoje && ultimoNo >= total) continue;
+    const passadas = itens.filter((i) => i.occurred_on <= hoje);
+    const atual = passadas.length ? passadas[passadas.length - 1] : itens[0];
+    if (!atual) continue;
+    const no = atual.installment_no ?? 1;
+    const restante = itens.filter((i) => (i.installment_no ?? 0) > no).reduce((s, i) => s + i.amount_cents, 0);
+    saida.push({
+      descricao: atual.description, parcela_atual: no, total_parcelas: total,
+      valor_parcela_cents: atual.amount_cents, restante_cents: restante, quando: atual.occurred_on,
+    });
+  }
+  return saida
+    .sort((a, b) => a.quando.localeCompare(b.quando) || a.descricao.localeCompare(b.descricao, 'pt-BR'))
+    .map((r) => ({
+      descricao: r.descricao, parcela_atual: r.parcela_atual, total_parcelas: r.total_parcelas,
+      valor_parcela_cents: r.valor_parcela_cents, restante_cents: r.restante_cents,
+    }));
 }

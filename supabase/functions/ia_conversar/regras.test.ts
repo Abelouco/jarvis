@@ -393,7 +393,7 @@ test('e-mail: escolha por critério só aceita números da lista', () => {
 
 // ---------- finanças (Fase 4 · etapa 6) ----------
 import {
-  aVencer, centavos, faturaDaCompra, parcelar, periodoDaFatura, reais, resumoMes, saldo, somarMeses,
+  aVencer, centavos, comparativo, faturaDaCompra, parcelasAtivas, parcelar, periodoDaFatura, porCategoria, reais, resumoMes, saldo, serieMeses, somarMeses, usoCartao,
   type ContaFin, type LancamentoFin,
 } from './financas_regras.ts';
 
@@ -479,6 +479,79 @@ test('finanças: resumo do mês e o que vence', () => {
   assert.deepEqual(vs.map((v) => v.descricao), ['Aluguel', 'Boleto']); // a luz já foi lançada no mês
 });
 
+
+test('finanças: despesas do mês por categoria', () => {
+  const base = [
+    L({ category: 'Mercado', amount_cents: 200, occurred_on: '2026-11-02' }),
+    L({ category: '   ', amount_cents: 50, occurred_on: '2026-11-03' }),
+    L({ category: null, amount_cents: 50, occurred_on: '2026-11-04' }),
+    L({ kind: 'receita', category: 'Salário', amount_cents: 999, occurred_on: '2026-11-04' }),
+    L({ category: 'Mercado', amount_cents: 800, occurred_on: '2026-10-04' }),
+    L({ kind: 'transferencia', amount_cents: 400, to_account_id: 'z', occurred_on: '2026-11-05' }),
+  ];
+  const m = porCategoria(base, '2026-11');
+  assert.deepEqual(m.map((x) => x.categoria), ['Mercado', 'Outros']);
+  assert.deepEqual(m.map((x) => x.cents), [200, 100]);
+  assert.deepEqual(m.map((x) => x.pct), [67, 33]);
+
+  const nomes = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
+  const valores = [700, 600, 500, 400, 300, 200, 150];
+  const muitos = nomes.map((c, i) => L({ category: c, amount_cents: valores[i], occurred_on: '2026-11-01' }));
+  const junta = porCategoria(muitos, '2026-11');
+  assert.deepEqual(junta.map((x) => x.categoria), ['A', 'B', 'C', 'D', 'Outros', 'E']);
+  assert.deepEqual(junta.map((x) => x.cents), [700, 600, 500, 400, 350, 300]);
+  assert.deepEqual(junta.map((x) => x.pct), [25, 21, 18, 14, 12, 11]);
+
+  const seis = ['A', 'B', 'C', 'D', 'E', 'F'].map((c, i) => L({ category: c, amount_cents: (6 - i) * 100, occurred_on: '2026-11-01' }));
+  const s = porCategoria(seis, '2026-11');
+  assert.equal(s.length, 6);
+  assert.equal(s.some((x) => x.categoria === 'Outros'), false);
+});
+
+test('finanças: série de meses, com zero onde não houve lançamento', () => {
+  const ls = [
+    L({ kind: 'receita', amount_cents: 100, occurred_on: '2026-11-01' }),
+    L({ amount_cents: 40, occurred_on: '2026-09-15' }),
+    L({ kind: 'transferencia', amount_cents: 999, to_account_id: 'z', occurred_on: '2026-10-02' }),
+  ];
+  assert.deepEqual(serieMeses(ls, '2026-11', 3), [
+    { mes: '2026-09', receitas: 0, despesas: 40 },
+    { mes: '2026-10', receitas: 0, despesas: 0 },
+    { mes: '2026-11', receitas: 100, despesas: 0 },
+  ]);
+  const s6 = serieMeses([], '2026-11');
+  assert.equal(s6.length, 6);
+  assert.equal(s6[0]?.mes, '2026-06');
+  assert.equal(s6[5]?.mes, '2026-11');
+  assert.equal(s6[3]?.despesas, 0);
+});
+
+test('finanças: comparativo e uso do limite do cartão', () => {
+  assert.deepEqual(comparativo(120, 100), { delta_cents: 20, pct: 20 });
+  assert.deepEqual(comparativo(80, 100), { delta_cents: -20, pct: -20 });
+  assert.deepEqual(comparativo(50, 0), { delta_cents: 50, pct: null });
+  assert.deepEqual(usoCartao(800, 1000), { pct: 80, disponivel_cents: 200 });
+  assert.deepEqual(usoCartao(1500, 1000), { pct: 150, disponivel_cents: -500 });
+  assert.equal(usoCartao(100, null), null);
+  assert.equal(usoCartao(100, 0), null);
+  assert.equal(usoCartao(100, undefined), null);
+});
+
+test('finanças: parcelas ainda em curso', () => {
+  const ps = parcelar(10000, 3, '2026-01-31');
+  const rows = ps.map((p) => ({
+    description: 'Tênis', amount_cents: p.valor, occurred_on: p.data,
+    installment_group: 'g', installment_no: p.no, installment_total: 3,
+  }));
+  rows.push({ description: 'À vista', amount_cents: 500, occurred_on: '2026-02-01', installment_group: null, installment_no: null, installment_total: null });
+  assert.deepEqual(parcelasAtivas(rows, '2026-02-15'), [
+    { descricao: 'Tênis', parcela_atual: 1, total_parcelas: 3, valor_parcela_cents: 3334, restante_cents: 6666 },
+  ]);
+  assert.deepEqual(parcelasAtivas(rows, '2026-03-01'), [
+    { descricao: 'Tênis', parcela_atual: 2, total_parcelas: 3, valor_parcela_cents: 3333, restante_cents: 3333 },
+  ]);
+  assert.deepEqual(parcelasAtivas(rows, '2026-04-01'), []);
+});
 
 import { pareceFinancas } from './financas.ts';
 
