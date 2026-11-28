@@ -1,14 +1,15 @@
-// Aba Finanças: painel do mês (números, gráficos, cartões, a vencer, parcelas e lançamentos).
+// Aba Finanças: painel do mês, contas e cartões, a vencer e lançamentos.
 // Tudo direto no Supabase por `jarvis.financas`; a conversa faz o mesmo ("gastei 45 no mercado").
 import {
-  aVencer, comparativo, diaDaSemana, dividaCartao, faturaDaCompra, faturaInicialRestante, hojeSP, mesDe, parcelasAtivas,
-  periodoDaFatura, porCategoria, progressoFixa, serieMeses, somarDias, somarMeses, usoCartao,
-  type ContaFin, type Fixa, type Lancamento, type PainelFinancas,
+  comparativo, diaDaSemana, dividaCartao, hojeSP, mesDe, normalizarCategoria, parcelasAtivas,
+  porCategoria, progressoFixa, proximosVencimentos, serieMeses, somarDias, somarMeses, statusCartao, usoCartao,
+  type CategoriaFin, type ContaFin, type Fixa, type Lancamento, type PainelFinancas, type StatusCartao,
 } from '@jarvis/core';
-import { acharBanco, bancoCompativel, BANCOS, ERRO_BANCO, urlFavicon } from './bancos';
+import { acharBanco, bancoCompativel, BANCOS, ERRO_BANCO, logoBanco, type Banco } from './bancos';
 import { campoDinheiro, formatarCentavos, lerCampo, nomeMoeda, zerarCampo } from './campoDinheiro';
 import { barras, moeda, rosca, sparkline } from './graficos';
 import { jarvis } from './jarvis';
+import { abrirModal, fecharModais } from './modal';
 
 const BANDEIRAS_URL: Record<string, string> = {
   visa: new URL('./assets/bandeiras/visa.svg', import.meta.url).href,
@@ -21,48 +22,96 @@ const BANDEIRAS_URL: Record<string, string> = {
   jcb: new URL('./assets/bandeiras/jcb.svg', import.meta.url).href,
   outra: new URL('./assets/bandeiras/outra.svg', import.meta.url).href,
 };
+const BANDEIRAS_NOME: { id: string; nome: string }[] = [
+  { id: 'visa', nome: 'Visa' }, { id: 'mastercard', nome: 'Mastercard' }, { id: 'elo', nome: 'Elo' },
+  { id: 'amex', nome: 'American Express' }, { id: 'hipercard', nome: 'Hipercard' }, { id: 'diners', nome: 'Diners' },
+  { id: 'discover', nome: 'Discover' }, { id: 'jcb', nome: 'JCB' }, { id: 'outra', nome: 'Outra' },
+];
+const CORES_CARTAO = [
+  { nome: 'Grafite', hex: '#4b5563' }, { nome: 'Preto fosco', hex: '#1c1c1e' }, { nome: 'Roxo', hex: '#6d28d9' },
+  { nome: 'Azul', hex: '#1d4ed8' }, { nome: 'Ciano', hex: '#0891b2' }, { nome: 'Verde', hex: '#15803d' },
+  { nome: 'Dourado', hex: '#a16207' }, { nome: 'Laranja', hex: '#c2410c' }, { nome: 'Vermelho', hex: '#b91c1c' },
+  { nome: 'Rosa', hex: '#be185d' },
+];
+const CHIP = `<svg class="fn-chip" viewBox="0 0 36 28" width="28" height="22" aria-hidden="true"><rect x="1" y="1" width="34" height="26" rx="4" fill="#e6c36a"/><path d="M1 10h34M1 18h34M12 1v26M24 1v26" stroke="#a07c2c" stroke-width="1" fill="none"/></svg>`;
+
 function urlBandeira(marca: string | null | undefined): string {
   return BANDEIRAS_URL[marca ?? ''] ?? '';
 }
-function emReal(l: { currency?: string | null }): boolean {
-  return (l.currency ?? 'BRL') === 'BRL';
+
+/** Gradiente do cartão a partir do hex guardado. */
+export function gradienteDoCartao(hex: string): string {
+  const cor = /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : '#1d4ed8';
+  return `linear-gradient(145deg, color-mix(in srgb, ${cor} 78%, white) 0%, ${cor} 48%, color-mix(in srgb, ${cor} 42%, black) 100%)`;
 }
-function ligarMoedas(campos: HTMLElement[]) {
-  for (const campo of campos) {
-    campo.querySelector('select')?.addEventListener('change', () => {
-      const moeda = lerCampo(campo).moeda;
-      for (const outro of campos) {
-        if (outro !== campo && lerCampo(outro).moeda !== moeda) definirMoedaSegura(outro, moeda);
-      }
-    });
+
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+const MES_CURTO = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+const MES_TITULO = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+const SEMANA = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
+const mesCurto = (mes: string) => MES_CURTO[Number(mes.slice(5, 7)) - 1] ?? mes;
+const mesTitulo = (mes: string) => `${MES_TITULO[Number(mes.slice(5, 7)) - 1] ?? mes} ${mes.slice(0, 4)}`;
+const fimDoMes = (mes: string) => somarMeses(`${mes}-01`, 0, 31);
+
+function rotuloDia(d: string): string {
+  const hoje = hojeSP();
+  if (d === hoje) return 'hoje';
+  if (d === somarDias(hoje, 1)) return 'amanhã';
+  return `${SEMANA[diaDaSemana(d)] ?? 'dia'} ${d.slice(8, 10)}`;
+}
+function rotuloVencer(d: string, hoje: string): string {
+  if (d === hoje) return 'hoje';
+  if (d === somarDias(hoje, 1)) return 'amanhã';
+  return `${d.slice(8, 10)}/${d.slice(5, 7)}`;
+}
+function dataDoMes(mes: string): string {
+  const fim = fimDoMes(mes);
+  const hoje = hojeSP();
+  return mes === mesDe(hoje) && hoje < fim ? hoje : fim;
+}
+function limiteDe(c: ContaFin): number | null {
+  if (c.credit_limit_cents == null) return null;
+  const n = Number(c.credit_limit_cents);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+const corValida = (c: string | null | undefined) => (c && /^#[0-9a-fA-F]{6}$/.test(c) ? c : '#1d4ed8');
+
+function textoStatus(s: StatusCartao): string {
+  const uso = s.uso_pct == null ? '' : ` · ${s.uso_pct}% do limite`;
+  if (s.situacao === 'hoje') return `vence hoje${uso}`;
+  if (s.situacao === 'vencida') {
+    const n = Math.abs(s.dias);
+    return `venceu há ${n} ${n === 1 ? 'dia' : 'dias'}${uso}`;
   }
+  return `vence dia ${Number(s.vence_em.slice(8, 10))}${uso}`;
 }
-function definirMoedaSegura(campo: HTMLElement, moeda: string) {
-  const sel = campo.querySelector('select');
-  if (!sel || sel.value === moeda) return;
-  sel.value = moeda;
-  sel.dispatchEvent(new Event('change'));
+function classeUso(pct: number | null): string {
+  if (pct == null) return '';
+  if (pct >= 80) return 'fn-uso-alto';
+  if (pct >= 50) return 'fn-uso-medio';
+  return 'fn-uso-ok';
 }
-function logoBanco(c: ContaFin): string {
-  if (c.kind !== 'conta' || !c.bank_id) return '';
-  const b = BANCOS.find((x) => x.id === c.bank_id);
-  if (!b) return `<span class="fn-inicial">${esc(c.name.charAt(0).toLocaleUpperCase('pt-BR') || '?')}</span>`;
-  return `<img class="fn-logo" alt="" width="22" height="22" referrerpolicy="no-referrer" loading="lazy" data-dominio="${esc(b.dominio)}" data-inicial="${esc(b.nome.charAt(0))}" src="${urlFavicon(b.dominio)}" />`;
-}
+
+// Cache no localStorage: a pasta de dados do Tauri fica no AppData (C:) e o projeto não usa reqwest.
 function hidratarLogos(raiz: ParentNode) {
   let cache: Record<string, string> = {};
   try { cache = JSON.parse(localStorage.getItem('jarvis.bancos.logos') ?? '{}') as Record<string, string>; } catch { cache = {}; }
-  const gravar = () => { try { localStorage.setItem('jarvis.bancos.logos', JSON.stringify(cache)); } catch { /* a imagem segue pela rede */ } };
+  const gravar = () => { try { localStorage.setItem('jarvis.bancos.logos', JSON.stringify(cache)); } catch { /* segue pela rede */ } };
   raiz.querySelectorAll<HTMLImageElement>('img.fn-logo[data-dominio]').forEach((img) => {
     const dominio = img.dataset.dominio ?? '';
-    const inicial = img.dataset.inicial || '?';
     const circulo = () => {
+      if (!img.isConnected) return;
       const s = document.createElement('span');
       s.className = 'fn-inicial';
-      s.textContent = inicial;
+      s.textContent = img.dataset.inicial || '?';
+      s.style.width = img.style.width || `${img.width}px`;
+      s.style.height = img.style.height || `${img.height}px`;
+      s.style.background = img.dataset.cor || '#5c6b7a';
+      s.style.color = img.dataset.tinta || '#fff';
       img.replaceWith(s);
     };
     img.onerror = circulo;
+    img.onload = () => { if (img.naturalWidth > 0 && img.naturalWidth < 32) circulo(); };
     if (cache[dominio]) { img.src = cache[dominio]; return; }
     fetch(img.src).then((r) => (r.ok ? r.blob() : Promise.reject(new Error('sem logo')))).then((blob) => new Promise<string>((ok, falha) => {
       const leitor = new FileReader();
@@ -70,47 +119,25 @@ function hidratarLogos(raiz: ParentNode) {
       leitor.onerror = () => falha(new Error('leitura'));
       leitor.readAsDataURL(blob);
     })).then((data) => {
-      cache[dominio] = data;
-      gravar();
-      if (img.isConnected) img.src = data;
-    }).catch(() => { /* a tag img mostra o endereço; o onerror cobre a falha */ });
+      const prova = new Image();
+      prova.onload = () => {
+        if (prova.naturalWidth < 32) { circulo(); return; }
+        cache[dominio] = data;
+        gravar();
+        if (img.isConnected) img.src = data;
+      };
+      prova.src = data;
+    }).catch(() => { /* a tag img ainda mostra o endereço */ });
   });
 }
 
-
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
-
-const MES_CURTO = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
-const MES_TITULO = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
-const SEMANA = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
-
-const mesCurto = (mes: string) => MES_CURTO[Number(mes.slice(5, 7)) - 1] ?? mes;
-const mesTitulo = (mes: string) => `${MES_TITULO[Number(mes.slice(5, 7)) - 1] ?? mes} ${mes.slice(0, 4)}`;
-
-/** "hoje", "amanhã" ou "sex 05". */
-function rotuloDia(d: string): string {
-  const hoje = hojeSP();
-  if (d === hoje) return 'hoje';
-  if (d === somarDias(hoje, 1)) return 'amanhã';
-  return `${SEMANA[diaDaSemana(d)] ?? 'dia'} ${d.slice(8, 10)}`;
+function logoConta(c: ContaFin, px: number): string {
+  if (c.kind === 'carteira') {
+    const inicial = c.name.trim().charAt(0).toLocaleUpperCase('pt-BR') || '?';
+    return `<span class="fn-inicial" style="width:${px}px;height:${px}px">${esc(inicial)}</span>`;
+  }
+  return logoBanco(c.bank_id ?? null, c.name, px);
 }
-
-const fimDoMes = (mes: string) => somarMeses(`${mes}-01`, 0, 31);
-
-/** No mês corrente, o retrato é hoje; nos outros, o último dia. */
-function dataDoMes(mes: string): string {
-  const fim = fimDoMes(mes);
-  const hoje = hojeSP();
-  return mes === mesDe(hoje) && hoje < fim ? hoje : fim;
-}
-
-function limiteDe(c: ContaFin): number | null {
-  if (c.credit_limit_cents == null) return null;
-  const n = Number(c.credit_limit_cents);
-  return Number.isFinite(n) && n > 0 ? n : null;
-}
-
-const corValida = (c: string | null | undefined) => (c && /^#[0-9a-fA-F]{6}$/.test(c) ? c : '');
 
 export function htmlFinancas(): string {
   return `
@@ -132,55 +159,10 @@ export function htmlFinancas(): string {
   <p class="fn-erro" hidden></p>
   <div class="fn-nums"></div>
   <div class="fn-graficos">
-    <section class="fn-bloco">
-      <h3>Onde foi o dinheiro</h3>
-      <div class="fn-graf-rosca"></div>
-    </section>
-    <section class="fn-bloco">
-      <h3>Últimos 6 meses</h3>
-      <div class="fn-graf-barras"></div>
-    </section>
+    <section class="fn-bloco"><h3>Onde foi o dinheiro</h3><div class="fn-graf-rosca"></div></section>
+    <section class="fn-bloco"><h3>Últimos 6 meses</h3><div class="fn-graf-barras"></div></section>
   </div>
   <div class="fn-cols">
-    <section class="fn-col">
-      <h3>Cartões</h3>
-      <div class="fn-ccs"></div>
-      <details class="fn-nova-conta">
-        <summary>+ conta ou cartão</summary>
-        <form class="fn-form-conta" autocomplete="off">
-          <input name="name" placeholder="Nome (ex.: Nubank)" maxlength="80" required />
-          <p class="fn-banco-erro" hidden>${ERRO_BANCO}</p>
-          <select name="kind"><option value="conta">Conta</option><option value="cartao">Cartão de crédito</option><option value="carteira">Carteira</option></select>
-          <span class="fn-rotulo fn-saldo-rotulo">Saldo hoje</span>
-          <div class="fn-campo-saldo fn-span"></div>
-          <div class="fn-dias" hidden>
-            <input name="closing_day" type="number" min="1" max="31" placeholder="Fecha dia" />
-            <input name="due_day" type="number" min="1" max="31" placeholder="Vence dia" />
-            <span class="fn-rotulo fn-span">Limite</span>
-            <div class="fn-campo-limite fn-span"></div>
-            <span class="fn-rotulo fn-span">Fatura em aberto hoje</span>
-            <div class="fn-campo-fatura fn-span"></div>
-            <label class="fn-span">Bandeira
-              <select name="brand">
-                <option value="">Sem bandeira</option>
-                <option value="visa">Visa</option>
-                <option value="mastercard">Mastercard</option>
-                <option value="elo">Elo</option>
-                <option value="amex">American Express</option>
-                <option value="hipercard">Hipercard</option>
-                <option value="diners">Diners</option>
-                <option value="discover">Discover</option>
-                <option value="jcb">JCB</option>
-                <option value="outra">Outra</option>
-              </select>
-            </label>
-            <input name="color" type="color" value="#3cc4ff" title="Cor do cartão" />
-          </div>
-          <button class="fn-salvar">Salvar</button>
-        </form>
-
-      </details>
-    </section>
     <section class="fn-col">
       <h3>A vencer</h3>
       <ul class="fn-vencer"></ul>
@@ -195,12 +177,13 @@ export function htmlFinancas(): string {
           <button class="fn-salvar">Salvar</button>
         </form>
         <ul class="fn-fixas"></ul>
-
       </details>
     </section>
-    <section class="fn-col">
-      <h3>Parcelas</h3>
-      <ul class="fn-parcelas"></ul>
+    <section class="fn-col"><h3>Parcelas</h3><ul class="fn-parcelas"></ul></section>
+    <section class="fn-col fn-lado">
+      <header class="fn-lado-topo"><h3>Contas e cartões</h3><button type="button" class="fn-ver-tudo">ver tudo</button></header>
+      <div class="fn-ccs"></div>
+      <button type="button" class="fn-nova">+ conta ou cartão</button>
     </section>
   </div>
   <section class="fn-lancamentos">
@@ -208,65 +191,37 @@ export function htmlFinancas(): string {
       <h3>Lançamentos do mês</h3>
       <input class="fn-busca" type="search" placeholder="Buscar" aria-label="Buscar lançamento" />
       <select class="fn-filtro-tipo" aria-label="Filtrar por tipo">
-        <option value="">Todos</option>
-        <option value="despesa">Despesas</option>
-        <option value="receita">Receitas</option>
-        <option value="transferencia">Transferências</option>
+        <option value="">Todos</option><option value="despesa">Despesas</option>
+        <option value="receita">Receitas</option><option value="transferencia">Transferências</option>
       </select>
-      <select class="fn-filtro-conta" aria-label="Filtrar por conta"><option value="">Todas as contas</option></select>
+      <div class="fn-filtro">
+        <button type="button" class="fn-filtro-conta" aria-haspopup="listbox" aria-expanded="false">Todas as contas</button>
+        <ul class="fn-filtro-menu" hidden role="listbox"></ul>
+      </div>
     </header>
     <div class="fn-tabela"></div>
   </section>
-  <div class="fn-velo" hidden></div>
-  <aside class="fn-gaveta" hidden>
-    <div class="fn-gaveta-topo">
-      <h3>Lançar</h3>
-      <button type="button" class="fn-fechar">Fechar</button>
-    </div>
-    <form class="fn-novo" autocomplete="off">
-      <div class="fn-tipo" role="radiogroup">
-        <label><input type="radio" name="kind" value="despesa" checked /> Despesa</label>
-        <label><input type="radio" name="kind" value="receita" /> Receita</label>
-      </div>
-      <div class="fn-campo-valor"></div>
-
-      <input name="description" placeholder="Descrição (ex.: Mercado)" maxlength="200" required />
-      <input name="category" placeholder="Categoria" maxlength="40" list="fn-categorias" />
-      <datalist id="fn-categorias"></datalist>
-      <select name="account_id"><option value="">Sem conta</option></select>
-      <input type="date" name="occurred_on" required />
-      <input name="parcelas" type="number" min="1" max="72" placeholder="Parcelas" title="Parcelas (1 = à vista)" />
-      <label class="fn-apagar-check"><input type="checkbox" name="a_pagar" /> a pagar</label>
-      <button class="fn-adicionar">Lançar</button>
-    </form>
-  </aside>
 </div>`;
 }
 
+type ContaPainel = ContaFin & { saldo: number };
+
 export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) {
   const $ = <T extends Element>(s: string) => raiz.querySelector<T>(s)!;
-  const valorCampo = campoDinheiro('valor', 0, 'BRL');
-  const saldoCampo = campoDinheiro('saldo', 0, 'BRL');
-  const limiteCampo = campoDinheiro('limite', 0, 'BRL');
-  const faturaCampo = campoDinheiro('fatura', 0, 'BRL');
   const fixaCampo = campoDinheiro('valor', 0, 'BRL');
-  $<HTMLElement>('.fn-campo-valor').replaceWith(valorCampo);
-  $<HTMLElement>('.fn-campo-saldo').replaceWith(saldoCampo);
-  $<HTMLElement>('.fn-campo-limite').replaceWith(limiteCampo);
-  $<HTMLElement>('.fn-campo-fatura').replaceWith(faturaCampo);
   $<HTMLElement>('.fn-campo-fixa').replaceWith(fixaCampo);
-  ligarMoedas([saldoCampo, limiteCampo, faturaCampo]);
 
   let mes = mesDe(hojeSP());
   let painel: PainelFinancas | null = null;
   let lancs: Lancamento[] = [];
   let filtroConta = '';
   let busca = '';
-  let tipo = '';
+  let tipoFiltro = '';
   let assinatura = '';
   let carregando = false;
   let denovo = false;
   let ocultar = false;
+  let categorias: CategoriaFin[] = [];
   try { ocultar = localStorage.getItem('fin-ocultar') === '1'; } catch { /* segue mostrando */ }
 
   const erro = (t: string) => {
@@ -275,19 +230,12 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     p.hidden = !t;
   };
   const tentar = async (f: () => Promise<unknown>) => {
-    try {
-      erro('');
-      await f();
-      op.pulsar();
-      recarregar();
-    } catch (e) {
-      erro(`Não consegui salvar (${e instanceof Error ? e.message : e}).`);
-    }
+    try { erro(''); await f(); op.pulsar(); recarregar(); }
+    catch (e) { erro(`Não consegui salvar (${e instanceof Error ? e.message : e}).`); }
   };
-
   const nomeConta = (id: string | null) => painel?.contas.find((c) => c.id === id)?.name ?? null;
+  const todos = () => painel?.todos ?? lancs;
 
-  /** O que aconteceu depois da data, para reconstruir o saldo daquele dia a partir do saldo de hoje. */
   function movimentoDepois(conta: ContaFin, data: string): number {
     let s = 0;
     for (const l of lancs) {
@@ -297,17 +245,11 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
       if (l.kind === 'transferencia') {
         if (l.account_id === conta.id) s -= l.amount_cents;
         if (l.to_account_id === conta.id) s += l.amount_cents;
-      } else if (l.account_id === conta.id) {
-        s += l.kind === 'receita' ? l.amount_cents : -l.amount_cents;
-      }
+      } else if (l.account_id === conta.id) s += l.kind === 'receita' ? l.amount_cents : -l.amount_cents;
     }
     return s;
   }
-
-  function saldoEm(c: ContaFin & { saldo: number }, data: string): number {
-    return c.saldo - movimentoDepois(c, data);
-  }
-
+  const saldoEm = (c: ContaPainel, data: string) => c.saldo - movimentoDepois(c, data);
   function somaNa(qual: 'saldo' | 'fatura', data: string): number {
     let t = 0;
     for (const c of painel?.contas ?? []) {
@@ -315,11 +257,9 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
       const s = saldoEm(c, data);
       if (qual === 'saldo' && c.kind !== 'cartao') t += s;
       if (qual === 'fatura' && c.kind === 'cartao') t += Math.max(0, -s);
-
     }
     return t;
   }
-
   function htmlDelta(atual: number, anterior: number, mesAnt: string, inverter: boolean): string {
     const c = comparativo(atual, anterior);
     const nome = mesCurto(mesAnt);
@@ -330,14 +270,63 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     return `<small class="fn-delta fn-moeda ${bom ? 'fn-sobe' : 'fn-desce'}">${sobe ? '▲' : '▼'}${pct} vs ${esc(nome)}</small>`;
   }
 
-  function fecharGaveta() {
-    $<HTMLElement>('.fn-gaveta').hidden = true;
-    $<HTMLElement>('.fn-velo').hidden = true;
+  function htmlMini(c: ContaFin): string {
+    const bandeira = urlBandeira(c.brand);
+    return `<span class="fn-mini" style="background:${gradienteDoCartao(corValida(c.color))}">${bandeira ? `<img alt="" src="${bandeira}" />` : ''}</span>`;
   }
-  function abrirGaveta() {
-    $<HTMLElement>('.fn-gaveta').hidden = false;
-    $<HTMLElement>('.fn-velo').hidden = false;
-    $<HTMLInputElement>('.fn-novo input[name="valor"]').focus();
+  function htmlBarra(pct: number | null): string {
+    if (pct == null) return '';
+    return `<span class="fn-uso"><i class="${classeUso(pct)}" style="width:${Math.min(pct, 100)}%"></i></span>`;
+  }
+  function htmlCartaoGrande(c: ContaPainel): string {
+    const st = statusCartao(c, todos(), hojeSP());
+    const uso = usoCartao(dividaCartao(c, todos()), limiteDe(c));
+    const bandeira = urlBandeira(c.brand);
+    const disp = uso ? `<span class="fn-disp">Disponível <span class="fn-moeda">${formatarCentavos(uso.disponivel_cents, 'BRL')}</span></span>` : '';
+    return `<button type="button" class="fn-cc" data-conta="${c.id}" style="background:${gradienteDoCartao(corValida(c.color))}">
+      <span class="fn-cc-topo">${logoConta(c, 28)}${CHIP}</span>
+      <span class="fn-cc-nome">${esc(c.name)}</span>
+      <span class="fn-cc-rot">fatura</span>
+      <strong class="fn-moeda">${formatarCentavos(st.fatura_cents, 'BRL')}</strong>
+      <span class="fn-cc-dias">fecha ${c.closing_day ?? '—'} · vence ${c.due_day ?? c.closing_day ?? '—'}</span>
+      ${htmlBarra(st.uso_pct)}${disp}
+      ${bandeira ? `<img class="fn-cc-bandeira" alt="" src="${bandeira}" />` : ''}
+    </button>`;
+  }
+  function htmlLinhaCartao(c: ContaPainel, solto: boolean): string {
+    const st = statusCartao(c, todos(), hojeSP());
+    const banco = !c.bank_id ? acharBanco(c.name) : null;
+    const salvar = banco ? `<button type="button" class="fn-salvar-banco" data-id="${c.id}">Salvar banco</button>` : '';
+    const oficial = BANCOS.find((b) => b.id === (c.bank_id || acharBanco(c.name)?.id))?.nome;
+    const rotulo = !c.name || c.name === oficial ? 'Cartão' : c.name;
+    return `<div class="fn-cartao-linha${solto ? ' fn-cartao-solto' : ''}">
+      ${solto ? logoConta(c, 36) : ''}
+      <button type="button" class="fn-cartao-corpo" data-conta="${c.id}">
+        ${htmlMini(c)}
+        <span class="fn-cartao-txt"><strong>${esc(rotulo)}</strong><small class="fn-st fn-st-${st.situacao}">${esc(textoStatus(st))}</small>${htmlBarra(st.uso_pct)}</span>
+        <strong class="fn-moeda">${formatarCentavos(st.fatura_cents, 'BRL')}</strong>
+      </button>
+      ${salvar}
+    </div>`;
+  }
+  function htmlLista(grandes: boolean): string {
+    const contas = (painel?.contas ?? []) as ContaPainel[];
+    if (!contas.length) return '<p class="fn-vazio">Nenhuma conta ainda.</p>';
+    const usados = new Set<string>();
+    const blocos: string[] = [];
+    const linhaConta = (c: ContaPainel) => {
+      const valor = saldoEm(c, dataDoMes(mes));
+      return `<button type="button" class="fn-conta" data-conta="${c.id}">${logoConta(c, 36)}<span class="fn-conta-nome"><strong>${esc(c.name)}</strong><small>${c.kind === 'carteira' ? 'carteira' : 'conta'}</small></span><strong class="fn-moeda ${valor < 0 ? 'fn-desce' : ''}">${formatarCentavos(valor, c.currency ?? 'BRL')}</strong></button>`;
+    };
+    for (const conta of contas.filter((c) => c.kind === 'conta')) {
+      const filhos = contas.filter((k) => k.kind === 'cartao' && (k.bank_id || acharBanco(k.name)?.id) === conta.bank_id && conta.bank_id);
+      filhos.forEach((k) => usados.add(k.id));
+      blocos.push(`<div class="fn-grupo-banco">${linhaConta(conta)}${filhos.length ? `<div class="fn-ninho">${filhos.map((k) => htmlLinhaCartao(k as ContaPainel, false)).join('')}</div>` : ''}</div>`);
+    }
+    for (const k of contas.filter((c) => c.kind === 'cartao' && !usados.has(c.id))) blocos.push(htmlLinhaCartao(k, true));
+    for (const c of contas.filter((x) => x.kind === 'carteira')) blocos.push(linhaConta(c));
+    const cartoes = contas.filter((c) => c.kind === 'cartao');
+    return (grandes ? `<div class="fn-heroi">${cartoes.map(htmlCartaoGrande).join('')}</div>` : '') + blocos.join('');
   }
 
   function aplicarOlho() {
@@ -348,23 +337,16 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     b.setAttribute('aria-label', b.title);
     b.classList.toggle('fn-olho-off', ocultar);
   }
-
-  function preencherContas() {
+  function preencherFiltro() {
     const contas = painel?.contas ?? [];
-    const sel = $<HTMLSelectElement>('.fn-filtro-conta');
-    const atual = filtroConta;
-    sel.innerHTML = '<option value="">Todas as contas</option>' + contas.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
-    sel.value = contas.some((c) => c.id === atual) ? atual : '';
-    filtroConta = sel.value;
-    const formSel = $<HTMLSelectElement>('.fn-novo select[name="account_id"]');
-    const escolhida = formSel.value;
-    formSel.innerHTML = '<option value="">Sem conta</option>' + contas.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
-    formSel.value = contas.some((c) => c.id === escolhida) ? escolhida : '';
-    const cats = porCategoria(lancs, mes).map((c) => c.categoria);
-    $<HTMLDataListElement>('#fn-categorias').innerHTML = [...new Set([...cats, 'Mercado', 'Transporte', 'Moradia', 'Contas', 'Lazer', 'Saúde', 'Salário'])]
-      .map((c) => `<option value="${esc(c)}"></option>`).join('');
+    const btn = $<HTMLButtonElement>('.fn-filtro-conta');
+    const menu = $<HTMLElement>('.fn-filtro-menu');
+    const atual = contas.find((c) => c.id === filtroConta);
+    btn.innerHTML = atual ? `${logoConta(atual, 18)}<span>${esc(atual.name)}</span>` : '<span>Todas as contas</span>';
+    menu.innerHTML = `<li role="option" data-id=""><span>Todas as contas</span></li>` + contas.map((c) => `<li role="option" data-id="${c.id}">${logoConta(c, 22)}<span>${esc(c.name)}</span></li>`).join('');
+    hidratarLogos(menu);
+    hidratarLogos(btn);
   }
-
   function desenharTabela() {
     const box = $<HTMLElement>('.fn-tabela');
     const doMes = lancs.filter((l) => mesDe(l.occurred_on) === mes);
@@ -375,27 +357,16 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     }
     const q = busca.trim().toLocaleLowerCase('pt-BR');
     const cores = new Map(porCategoria(lancs, mes).map((c, i) => [c.categoria, (i % 7) + 1]));
-    const corDe = (nome: string | null) => {
-      const c = nome?.trim() || 'Outros';
-      return cores.get(c) ?? cores.get('Outros') ?? 7;
-    };
     const filtrados = doMes.filter((l) => {
-      if (tipo && l.kind !== tipo) return false;
+      if (tipoFiltro && l.kind !== tipoFiltro) return false;
       if (filtroConta && l.account_id !== filtroConta && l.to_account_id !== filtroConta) return false;
       if (!q) return true;
       const onde = `${nomeConta(l.account_id) ?? ''} ${nomeConta(l.to_account_id) ?? ''}`;
       return `${l.description} ${l.category ?? ''} ${onde}`.toLocaleLowerCase('pt-BR').includes(q);
     });
-    if (!filtrados.length) {
-      box.innerHTML = '<p class="fn-vazio">Nada com esse filtro.</p>';
-      return;
-    }
+    if (!filtrados.length) { box.innerHTML = '<p class="fn-vazio">Nada com esse filtro.</p>'; return; }
     const porDia = new Map<string, Lancamento[]>();
-    for (const l of filtrados) {
-      const arr = porDia.get(l.occurred_on) ?? [];
-      arr.push(l);
-      porDia.set(l.occurred_on, arr);
-    }
+    for (const l of filtrados) (porDia.get(l.occurred_on) ?? porDia.set(l.occurred_on, []).get(l.occurred_on)!).push(l);
     const dias = [...porDia.keys()].sort((a, b) => b.localeCompare(a));
     box.innerHTML = dias.map((dia) => {
       const itens = porDia.get(dia) ?? [];
@@ -407,16 +378,14 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
       }
       const linhas = itens.map((l) => {
         const cat = l.category?.trim() || (l.kind === 'receita' ? 'Receita' : l.kind === 'transferencia' ? 'Transf.' : 'Outros');
-        const inicial = esc(cat.charAt(0).toLocaleUpperCase('pt-BR') || '?');
-        const onde = l.kind === 'transferencia'
-          ? `${nomeConta(l.account_id) ?? '?'} → ${nomeConta(l.to_account_id) ?? '?'}`
-          : (nomeConta(l.account_id) ?? 'Sem conta');
+        const conta = painel?.contas.find((c) => c.id === l.account_id);
+        const onde = l.kind === 'transferencia' ? `${nomeConta(l.account_id) ?? '?'} → ${nomeConta(l.to_account_id) ?? '?'}` : (nomeConta(l.account_id) ?? 'Sem conta');
         const parcela = l.installment_total ? ` <small>${l.installment_no}/${l.installment_total}</small>` : '';
         const sinal = l.kind === 'receita' ? '+' : l.kind === 'despesa' ? '−' : '';
         const aberto = !l.paid && l.kind !== 'transferencia';
         return `<div class="fn-linha fn-${l.kind}${aberto ? ' fn-aberto' : ''}" data-id="${l.id}">
-          <span class="fn-icone fn-c${corDe(l.category)}" aria-hidden="true">${inicial}</span>
-          <div class="fn-desc"><strong>${esc(l.description)}${parcela}</strong><span>${esc(onde)}</span></div>
+          <span class="fn-icone fn-c${cores.get(l.category?.trim() || 'Outros') ?? 7}" aria-hidden="true">${esc(cat.charAt(0).toLocaleUpperCase('pt-BR') || '?')}</span>
+          <div class="fn-desc"><strong>${esc(l.description)}${parcela}</strong><span class="fn-onde">${conta ? logoConta(conta, 16) : ''}${esc(onde)}</span></div>
           <span class="fn-valor fn-moeda">${sinal}${formatarCentavos(l.amount_cents, l.currency ?? 'BRL')}</span>
           <button type="button" class="fn-check" title="${aberto ? 'Marcar como pago' : 'Voltar para a pagar'}" ${l.kind === 'transferencia' ? 'disabled' : ''}>${aberto ? '' : '✓'}</button>
           <button type="button" class="fn-x" title="Apagar">×</button>
@@ -424,15 +393,15 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
       }).join('');
       return `<div class="fn-grupo"><div class="fn-dia"><span>${esc(rotuloDia(dia))}</span><strong class="fn-moeda ${liquido < 0 ? 'fn-desce' : 'fn-sobe'}">${moeda(liquido)}</strong></div>${linhas}</div>`;
     }).join('');
+    hidratarLogos(box);
   }
 
   function desenharPainel() {
     const p = painel;
     $<HTMLElement>('.fn-mes-nome').textContent = mesTitulo(mes);
     if (!p) return;
-    const lancsReal = lancs.filter(emReal);
+    const lancsReal = lancs.filter((l) => (l.currency ?? 'BRL') === 'BRL');
     const serie = serieMeses(lancsReal, mes, 6);
-
     const atual = serie[serie.length - 1];
     const anterior = serie[serie.length - 2];
     const mesAnt = anterior?.mes ?? mesDe(somarMeses(`${mes}-01`, -1));
@@ -440,180 +409,82 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     const refAnt = dataDoMes(mesAnt);
     const saldo = somaNa('saldo', ref);
     const saldoAnt = somaNa('saldo', refAnt);
+    const faturas = p.contas.reduce((s, c) => c.kind === 'cartao' && (c.currency ?? 'BRL') === 'BRL' ? s + dividaCartao(c, p.todos ?? []) : s, 0);
     const faturasAnt = somaNa('fatura', refAnt);
-    const dividaNa = (moedaAlvo: string) => (p.contas ?? []).reduce((s, c) => (
-      c.kind === 'cartao' && (c.currency ?? 'BRL') === moedaAlvo ? s + dividaCartao(c, p.todos ?? []) : s
-    ), 0);
-    const faturas = dividaNa('BRL');
     const linhasFora = (qual: 'saldo' | 'divida') => {
       const mapa = new Map<string, number>();
       for (const c of p.contas) {
         const codigo = c.currency ?? 'BRL';
         if (codigo === 'BRL') continue;
-        const v = qual === 'divida'
-          ? (c.kind === 'cartao' ? dividaCartao(c, p.todos ?? []) : 0)
-          : (c.kind !== 'cartao' ? saldoEm(c, ref) : 0);
+        const v = qual === 'divida' ? (c.kind === 'cartao' ? dividaCartao(c, p.todos ?? []) : 0) : (c.kind !== 'cartao' ? saldoEm(c, ref) : 0);
         if (!v) continue;
         mapa.set(codigo, (mapa.get(codigo) ?? 0) + v);
       }
       return [...mapa.entries()].map(([codigo, v]) => `<small class="fn-outras fn-moeda">${formatarCentavos(v, codigo)} em ${nomeMoeda(codigo)}</small>`).join('');
     };
-
-    const rec = atual?.receitas ?? 0;
-    const desp = atual?.despesas ?? 0;
-    const pontos = (qual: 'saldo' | 'fatura' | 'receitas' | 'despesas') => serie.map((s) => {
-      if (qual === 'receitas') return s.receitas;
-      if (qual === 'despesas') return s.despesas;
-      return somaNa(qual, dataDoMes(s.mes));
-    });
+    const pontos = (qual: 'saldo' | 'fatura' | 'receitas' | 'despesas') => serie.map((s) => qual === 'receitas' ? s.receitas : qual === 'despesas' ? s.despesas : somaNa(qual, dataDoMes(s.mes)));
     const num = (cls: string, titulo: string, valor: number, extra: string, delta: string, linha: number[]) =>
       `<div class="fn-num ${cls}"><span>${titulo}</span><strong class="fn-moeda">${formatarCentavos(valor, 'BRL')}</strong>${extra}${delta}${sparkline(linha)}</div>`;
     $<HTMLElement>('.fn-nums').innerHTML = [
       num('fn-num-saldo', 'Saldo total', saldo, linhasFora('saldo'), htmlDelta(saldo, saldoAnt, mesAnt, false), pontos('saldo')),
-      num('fn-num-rec', 'Receitas do mês', rec, '', htmlDelta(rec, anterior?.receitas ?? 0, mesAnt, false), pontos('receitas')),
-      num('fn-num-desp', 'Despesas do mês', desp, '', htmlDelta(desp, anterior?.despesas ?? 0, mesAnt, true), pontos('despesas')),
+      num('fn-num-rec', 'Receitas do mês', atual?.receitas ?? 0, '', htmlDelta(atual?.receitas ?? 0, anterior?.receitas ?? 0, mesAnt, false), pontos('receitas')),
+      num('fn-num-desp', 'Despesas do mês', atual?.despesas ?? 0, '', htmlDelta(atual?.despesas ?? 0, anterior?.despesas ?? 0, mesAnt, true), pontos('despesas')),
       num('fn-num-fat', 'Faturas abertas', faturas, linhasFora('divida'), htmlDelta(faturas, faturasAnt, mesAnt, false), pontos('fatura')),
     ].join('');
-
-
     const fatias = porCategoria(lancsReal, mes);
-
     const total = fatias.reduce((s, f) => s + f.cents, 0);
     $<HTMLElement>('.fn-graf-rosca').innerHTML = `<div class="fn-rosca">${rosca(fatias.map((f) => ({ valor: f.cents })), total)}
-      ${fatias.length ? `<ul class="fn-legenda">${fatias.map((f, i) => `<li data-fatia="${i}"><i class="fn-ponto fn-c${(i % 7) + 1}" data-fatia="${i}"></i><span>${esc(f.categoria)}</span><b class="fn-moeda">${moeda(f.cents)} · ${f.pct}%</b></li>`).join('')}</ul>` : '<p class="fn-vazio">Sem despesas no mês.</p>'}</div>`;
+      ${fatias.length ? `<ul class="fn-legenda">${fatias.map((f, i) => `<li data-fatia="${i}"><i class="fn-ponto fn-c${(i % 7) + 1}"></i><span>${esc(f.categoria)}</span><b class="fn-moeda">${moeda(f.cents)} · ${f.pct}%</b></li>`).join('')}</ul>` : '<p class="fn-vazio">Sem despesas no mês.</p>'}</div>`;
     $<HTMLElement>('.fn-graf-barras').innerHTML = barras(serie, mes);
-
     const hoje = hojeSP();
-    const cartoes = p.contas.filter((c) => c.kind === 'cartao');
-    const outros = p.contas.filter((c) => c.kind !== 'cartao');
-    const htmlCartao = (c: ContaFin & { saldo: number }) => {
-      const mesFatura = mes === mesDe(hoje) ? faturaDaCompra(c, hoje).mes : mes;
-      const periodo = periodoDaFatura(c, mesFatura);
-      const compras = lancs.filter((l) => l.account_id === c.id && l.kind === 'despesa' && l.occurred_on >= periodo.de && l.occurred_on < periodo.ate);
-      let fatura = compras.reduce((s, l) => s + l.amount_cents, 0);
-      if (mesFatura === faturaDaCompra(c, hoje).mes) fatura += faturaInicialRestante(c, p.todos ?? []);
-      const paga = compras.length > 0 && compras.every((l) => l.paid);
-      const uso = usoCartao(dividaCartao(c, p.todos ?? []), limiteDe(c));
-
-      const cor = corValida(c.color);
-      const barra = uso
-        ? `<span class="fn-uso" title="${uso.pct}% do limite"><i class="${uso.pct >= 80 ? 'fn-uso-alto' : ''}" style="width:${Math.min(uso.pct, 100)}%"></i></span>`
-        : '';
-      return `<div class="fn-cc-bloco"><div class="fn-cc${filtroConta === c.id ? ' fn-sel' : ''}" data-conta="${c.id}"${cor ? ` style="--fn-cor:${cor}"` : ''}>
-          ${urlBandeira(c.brand) ? `<img class="fn-cc-bandeira" alt="" src="${urlBandeira(c.brand)}" />` : ''}
-          <span class="fn-cc-nome">${esc(c.name)}</span>
-          <strong class="fn-moeda">${formatarCentavos(fatura, c.currency ?? 'BRL')}</strong>
-
-          <span class="fn-cc-dias">fecha dia ${c.closing_day ?? '—'} · vence dia ${c.due_day ?? c.closing_day ?? '—'}${paga ? ' · paga' : ''}</span>
-          ${barra}
-          <button type="button" class="fn-x" title="Apagar conta">×</button>
-        </div>${uso ? `<p class="fn-disp">Disponível <span class="fn-moeda">${formatarCentavos(uso.disponivel_cents, c.currency ?? 'BRL')}</span></p>` : ''}</div>`;
-
-    };
-    const htmlConta = (c: ContaFin & { saldo: number }) =>
-      `<div class="fn-conta" data-conta="${c.id}">${logoBanco(c)}<span>${esc(c.name)}</span><strong class="fn-moeda ${saldoEm(c, ref) < 0 ? 'fn-desce' : ''}">${formatarCentavos(saldoEm(c, ref), c.currency ?? 'BRL')}</strong><button type="button" class="fn-x" title="Apagar conta">×</button></div>`;
-
-    $<HTMLElement>('.fn-ccs').innerHTML = (cartoes.length ? cartoes.map(htmlCartao).join('') : '<p class="fn-vazio">Nenhum cartão ainda.</p>')
-      + (outros.length ? `<div class="fn-contas-lista">${outros.map(htmlConta).join('')}</div>` : '');
-
-    const de = somarDias(hoje, -60);
-    const ate = somarDias(hoje, 30);
-    const meses: string[] = [];
-    for (let m = mesDe(de); m <= mesDe(ate) && meses.length < 6; m = mesDe(somarMeses(`${m}-01`, 1))) meses.push(m);
-    const cartaoIds = new Set(cartoes.map((c) => c.id));
-    type Item = { tipo: 'lancamento' | 'fixa' | 'fatura'; id: string; ids: string[]; descricao: string; valor: number; vence: string; kind: 'despesa' | 'receita' };
-    const vistos = new Set<string>();
-    const itens: Item[] = [];
-    for (const mm of meses) {
-      for (const v of aVencer(lancs, p.fixas, `${mm}-01`, fimDoMes(mm))) {
-        if (v.vence < de || v.vence > ate) continue;
-        const chave = `${v.tipo}:${v.id}:${v.vence}`;
-        if (vistos.has(chave)) continue;
-        vistos.add(chave);
-        if (v.tipo === 'lancamento') {
-          const l = lancs.find((x) => x.id === v.id);
-          if (l?.account_id && cartaoIds.has(l.account_id)) continue;
-        }
-        itens.push({ tipo: v.tipo, id: v.id, ids: [v.id], descricao: v.descricao, valor: v.valor, vence: v.vence, kind: v.kind });
-      }
-    }
-    for (const c of cartoes) {
-      for (const mm of meses) {
-        const periodo = periodoDaFatura(c, mm);
-        if (periodo.vencimento < de || periodo.vencimento > ate) continue;
-        const abertas = lancs.filter((l) => l.account_id === c.id && l.kind === 'despesa' && !l.paid && l.occurred_on >= periodo.de && l.occurred_on < periodo.ate);
-        if (!abertas.length) continue;
-        itens.push({
-          tipo: 'fatura', id: c.id, ids: abertas.map((l) => l.id), descricao: `Fatura ${c.name}`,
-          valor: abertas.reduce((s, l) => s + l.amount_cents, 0), vence: periodo.vencimento, kind: 'despesa',
-        });
-      }
-    }
-    itens.sort((a, b) => {
-      const aa = a.vence < hoje ? 0 : 1;
-      const bb = b.vence < hoje ? 0 : 1;
-      return aa - bb || a.vence.localeCompare(b.vence);
-    });
-    $<HTMLUListElement>('.fn-vencer').innerHTML = itens.length
-      ? itens.map((v) => `<li data-tipo="${v.tipo}" data-id="${v.id}" data-ids="${v.ids.join(',')}" class="${v.vence < hoje ? 'fn-atrasada' : ''}">
-          <span>${esc(v.descricao)} <small>${esc(rotuloDia(v.vence))}${v.tipo === 'fixa' ? ' · fixa' : ''}</small></span>
-          <strong class="fn-moeda">${v.kind === 'receita' ? '+' : '−'}${moeda(v.valor)}</strong>
-          <button type="button" class="fn-pagar">✓ pago</button>
-          ${v.tipo === 'fixa' ? '<button type="button" class="fn-x" title="Apagar conta fixa">×</button>' : ''}</li>`).join('')
-      : '<li class="fn-vazio">Nada nos próximos 30 dias.</li>';
-
+    $<HTMLElement>('.fn-ccs').innerHTML = htmlLista(false);
+    hidratarLogos($<HTMLElement>('.fn-ccs'));
+    const itens = proximosVencimentos(p.fixas, p.contas, todos(), hoje);
+    $<HTMLUListElement>('.fn-vencer').innerHTML = itens.length ? itens.map((v) => {
+      const fixa = v.tipo === 'fixa' ? p.fixas.find((f) => f.id === v.id) : null;
+      const prog = fixa ? progressoFixa(fixa, hoje) : null;
+      return `<li data-tipo="${v.tipo}" data-id="${v.id}" data-ids="${v.ids.join(',')}" class="${v.atrasada ? 'fn-atrasada' : ''}">
+        <span>${esc(v.descricao)}${prog ? ` ${prog.atual}/${prog.total}` : ''} <small>${esc(rotuloVencer(v.vence, hoje))}${v.tipo === 'fixa' ? ' · fixa' : ''}</small></span>
+        <strong class="fn-moeda">${v.kind === 'receita' ? '+' : '−'}${moeda(v.valor)}</strong>
+        <button type="button" class="fn-pagar">✓ pago</button>
+        ${v.tipo === 'fixa' ? '<button type="button" class="fn-x" title="Apagar conta fixa">×</button>' : ''}</li>`;
+    }).join('') : '<li class="fn-vazio">Nada a vencer.</li>';
     const parcelas = parcelasAtivas(lancs, hoje);
-    $<HTMLUListElement>('.fn-parcelas').innerHTML = parcelas.length
-      ? parcelas.map((p) => {
-        const pct = p.total_parcelas > 0 ? Math.round((p.parcela_atual / p.total_parcelas) * 100) : 0;
-        return `<li><div class="fn-parc-topo"><strong>${esc(p.descricao)}</strong><span>${p.parcela_atual}/${p.total_parcelas}</span></div>
-          <div class="fn-parc-val"><span class="fn-moeda">${moeda(p.valor_parcela_cents)}</span><span class="fn-moeda">falta ${moeda(p.restante_cents)}</span></div>
-          <span class="fn-prog"><i style="width:${pct}%"></i></span></li>`;
-      }).join('')
-      : '<li class="fn-vazio">Nenhuma compra parcelada em aberto.</li>';
-    const fixasComFim = p.fixas.filter((f) => f.active && progressoFixa(f, hoje));
-    $<HTMLUListElement>('.fn-fixas').innerHTML = fixasComFim.map((f) => {
+    $<HTMLUListElement>('.fn-parcelas').innerHTML = parcelas.length ? parcelas.map((item) => {
+      const pct = item.total_parcelas > 0 ? Math.round((item.parcela_atual / item.total_parcelas) * 100) : 0;
+      return `<li><div class="fn-parc-topo"><strong>${esc(item.descricao)}</strong><span>${item.parcela_atual}/${item.total_parcelas}</span></div>
+        <div class="fn-parc-val"><span class="fn-moeda">${moeda(item.valor_parcela_cents)}</span><span class="fn-moeda">falta ${moeda(item.restante_cents)}</span></div>
+        <span class="fn-prog"><i style="width:${pct}%"></i></span></li>`;
+    }).join('') : '<li class="fn-vazio">Nenhuma compra parcelada em aberto.</li>';
+    $<HTMLUListElement>('.fn-fixas').innerHTML = p.fixas.filter((f) => f.active && progressoFixa(f, hoje)).map((f) => {
       const prog = progressoFixa(f, hoje)!;
-      const pct = Math.min(100, Math.round((prog.atual / Math.max(prog.total, 1)) * 100));
       const mm = Number(prog.termina.slice(5, 7));
-      return `<li><span>${esc(f.description)} · ${prog.atual}/${prog.total} · termina em ${MES_CURTO[mm - 1] ?? prog.termina} ${prog.termina.slice(0, 4)}</span><span class="fn-prog"><i style="width:${pct}%"></i></span></li>`;
+      return `<li><span>${esc(f.description)} · ${prog.atual}/${prog.total} · termina em ${MES_CURTO[mm - 1] ?? prog.termina} ${prog.termina.slice(0, 4)}</span><span class="fn-prog"><i style="width:${Math.min(100, Math.round((prog.atual / Math.max(prog.total, 1)) * 100))}%"></i></span></li>`;
     }).join('');
-    hidratarLogos(raiz);
-    preencherContas();
-
+    preencherFiltro();
   }
 
   function aplicar() {
     const sig = painel
-      ? `${mes}|${painel.contas.map((c) => `${c.id}:${c.saldo}:${c.opening_balance_cents}:${c.credit_limit_cents ?? ''}:${c.color ?? ''}:${c.name}:${c.brand ?? ''}:${c.bank_id ?? ''}:${c.currency ?? ''}`).join(',')}|${lancs.map((l) => `${l.id}:${l.paid}:${l.amount_cents}:${l.occurred_on}:${l.description}:${l.category ?? ''}:${l.account_id ?? ''}:${l.installment_group ?? ''}:${l.installment_no ?? ''}:${l.currency ?? ''}`).join(',')}|${painel.fixas.map((f) => `${f.id}:${f.active}:${f.amount_cents}:${f.day_of_month}:${f.description}:${f.ends_on ?? ''}:${f.total_installments ?? ''}:${f.currency ?? ''}`).join(',')}|${(painel.todos ?? []).length}`
-
+      ? `${mes}|${filtroConta}|${painel.contas.map((c) => `${c.id}:${c.saldo}:${c.name}:${c.bank_id ?? ''}:${c.color ?? ''}:${c.brand ?? ''}`).join(',')}|${lancs.map((l) => l.id + l.paid + l.amount_cents).join(',')}|${painel.fixas.map((f) => f.id + f.active).join(',')}|${(painel.todos ?? []).length}`
       : '';
-    if (sig !== '' && sig === assinatura) return;
+    if (sig && sig === assinatura) return;
     assinatura = sig;
     desenharPainel();
     desenharTabela();
   }
-
   let espera: ReturnType<typeof setTimeout> | undefined;
-  function recarregar() {
-    if (espera) clearTimeout(espera);
-    espera = setTimeout(() => { void carregar(); }, 300);
-  }
+  function recarregar() { if (espera) clearTimeout(espera); espera = setTimeout(() => { void carregar(); }, 300); }
   async function carregar() {
     if (carregando) { denovo = true; return; }
     carregando = true;
     try {
-      // A série são 6 meses; o fim vai longe para achar as parcelas que ainda vão vencer.
-      const inicio = somarMeses(`${mes}-01`, -5);
-      const fim = somarMeses(`${mes}-01`, 72, 31);
-      const [p, ls] = await Promise.all([
+      const [p, ls, cats] = await Promise.all([
         jarvis.financas.painel(mes),
-        jarvis.financas.lancamentos(inicio, fim),
+        jarvis.financas.lancamentos(somarMeses(`${mes}-01`, -5), somarMeses(`${mes}-01`, 72, 31)),
+        jarvis.financas.garantirCategoriasPadrao().catch(() => categorias),
       ]);
-      painel = p;
-      lancs = ls;
-      erro('');
-      aplicar();
+      painel = p; lancs = ls; categorias = cats; erro(''); aplicar();
     } catch (e) {
       erro(`Sem conexão com o servidor agora (${e instanceof Error ? e.message : e}).`);
     } finally {
@@ -622,74 +493,347 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     }
   }
 
+  function campoBanco(inicial: Banco | null) {
+    const wrap = document.createElement('div');
+    wrap.className = 'fn-busca';
+    const logo = document.createElement('span');
+    const input = document.createElement('input');
+    input.placeholder = 'Banco';
+    input.autocomplete = 'off';
+    input.value = inicial?.nome ?? '';
+    const lista = document.createElement('ul');
+    lista.className = 'fn-busca-lista';
+    lista.hidden = true;
+    const pintar = () => {
+      const b = acharBanco(input.value);
+      logo.innerHTML = b ? logoBanco(b.id, b.nome, 22) : '';
+      hidratarLogos(logo);
+    };
+    const filtrar = () => {
+      const q = input.value.trim().toLocaleLowerCase('pt-BR');
+      const itens = BANCOS.filter((b) => !q || [b.nome, b.id, ...b.apelidos].some((n) => n.toLocaleLowerCase('pt-BR').includes(q)) ).slice(0, 8);
+      lista.innerHTML = itens.map((b) => `<li data-id="${b.id}">${logoBanco(b.id, b.nome, 22)}<span>${esc(b.nome)}</span></li>`).join('');
+      lista.hidden = !itens.length;
+      hidratarLogos(lista);
+    };
+    input.addEventListener('input', () => { pintar(); filtrar(); });
+    input.addEventListener('focus', filtrar);
+    lista.addEventListener('click', (e) => {
+      const b = BANCOS.find((x) => x.id === (e.target as HTMLElement).closest<HTMLElement>('[data-id]')?.dataset.id);
+      if (!b) return;
+      input.value = b.nome; lista.hidden = true; pintar(); input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    document.addEventListener('pointerdown', (e) => { if (!wrap.contains(e.target as Node)) lista.hidden = true; });
+    wrap.append(logo, input, lista);
+    pintar();
+    return { el: wrap, banco: () => acharBanco(input.value) };
+  }
+
+  function abrirFormaConta(editando: ContaFin | null) {
+    let tipo: ContaFin['kind'] = editando?.kind ?? 'conta';
+    const form = document.createElement('form');
+    form.className = 'fn-form-conta';
+    form.autocomplete = 'off';
+    const tipos = document.createElement('div');
+    tipos.className = 'fn-pills';
+    const bancoInicial = editando && editando.kind !== 'carteira' ? (BANCOS.find((b) => b.id === editando.bank_id) ?? acharBanco(editando.name)) : null;
+    const busca = campoBanco(bancoInicial);
+    const nome = document.createElement('input');
+    nome.maxLength = 80; nome.placeholder = 'Nome';
+    nome.value = editando?.kind === 'carteira' ? editando.name : '';
+    const apelido = document.createElement('input');
+    apelido.maxLength = 40; apelido.placeholder = 'Apelido (opcional, ex.: Black)';
+    if (editando?.kind === 'cartao' && bancoInicial && editando.name !== bancoInicial.nome) apelido.value = editando.name;
+    const saldo = campoDinheiro('saldo', editando && editando.kind !== 'cartao' ? Math.max(0, editando.opening_balance_cents) : 0, editando?.currency ?? 'BRL');
+    const limite = campoDinheiro('limite', editando?.credit_limit_cents ?? 0, 'BRL', { travada: true });
+    const faturaIni = editando?.kind === 'cartao' ? Math.max(0, -(editando.opening_balance_cents || 0)) : 0;
+    const fatura = campoDinheiro('fatura', faturaIni, 'BRL', { travada: true });
+    const bandeira = document.createElement('select');
+    bandeira.innerHTML = '<option value="">Escolha a bandeira</option>' + BANDEIRAS_NOME.map((b) => `<option value="${b.id}">${b.nome}</option>`).join('');
+    bandeira.value = editando?.brand ?? '';
+    const fecha = document.createElement('input');
+    fecha.type = 'number'; fecha.min = '1'; fecha.max = '31'; fecha.placeholder = 'Fecha dia';
+    fecha.value = editando?.closing_day ? String(editando.closing_day) : '';
+    const vence = document.createElement('input');
+    vence.type = 'number'; vence.min = '1'; vence.max = '31'; vence.placeholder = 'Vence dia';
+    vence.value = editando?.due_day ? String(editando.due_day) : '';
+    const dias = document.createElement('div');
+    dias.className = 'fn-dias';
+    dias.append(fecha, vence);
+    let cor = (editando?.color && CORES_CARTAO.some((c) => c.hex === editando.color!.toLowerCase())) ? editando.color!.toLowerCase() : '#1d4ed8';
+    const paleta = document.createElement('div');
+    paleta.className = 'fn-paleta';
+    const aviso = document.createElement('p');
+    aviso.className = 'fn-campo-erro'; aviso.hidden = true;
+    const salvar = document.createElement('button');
+    salvar.className = 'fn-salvar'; salvar.textContent = 'Salvar';
+    const apagar = document.createElement('button');
+    apagar.type = 'button'; apagar.className = 'fn-apagar'; apagar.hidden = !editando;
+    apagar.textContent = tipo === 'cartao' ? 'Apagar cartão' : tipo === 'carteira' ? 'Apagar carteira' : 'Apagar conta';
+    const bloco = (rotulo: string, el: HTMLElement, qual: string) => {
+      const box = document.createElement('label');
+      box.className = 'fn-bloco-tipo'; box.dataset.qual = qual;
+      if (rotulo) { const s = document.createElement('span'); s.className = 'fn-rotulo'; s.textContent = rotulo; box.append(s); }
+      box.append(el);
+      return box;
+    };
+    const blocos = [
+      bloco('Banco', busca.el, 'banco'), bloco('Nome', nome, 'nome'), bloco('Apelido', apelido, 'apelido'),
+      bloco('Saldo atual', saldo, 'saldo'), bloco('Bandeira', bandeira, 'bandeira'), bloco('Limite', limite, 'limite'),
+      bloco('Fatura em aberto hoje', fatura, 'fatura'), bloco('', dias, 'dias'), bloco('Cor', paleta, 'cor'),
+    ];
+    for (const [id, rotulo] of [['conta', 'Conta'], ['cartao', 'Cartão'], ['carteira', 'Carteira']] as const) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = rotulo; b.dataset.kind = id;
+      if (editando && id !== tipo) b.disabled = true;
+      b.addEventListener('click', () => { tipo = id; revisar(); });
+      tipos.append(b);
+    }
+    for (const amostra of CORES_CARTAO) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'fn-amostra'; b.title = amostra.nome;
+      b.style.background = gradienteDoCartao(amostra.hex);
+      b.addEventListener('click', () => { cor = amostra.hex; revisar(); });
+      paleta.append(b);
+    }
+    form.append(tipos, ...blocos, aviso, salvar, apagar);
+    const diaOk = (el: HTMLInputElement) => { const n = Number(el.value); return Number.isInteger(n) && n >= 1 && n <= 31; };
+    const revisar = () => {
+      const mostra = new Set(tipo === 'conta' ? ['banco', 'saldo'] : tipo === 'carteira' ? ['nome', 'saldo'] : ['banco', 'apelido', 'bandeira', 'limite', 'fatura', 'dias', 'cor']);
+      for (const box of blocos) box.hidden = !mostra.has(box.dataset.qual ?? '');
+      tipos.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', (b as HTMLButtonElement).dataset.kind === tipo ? 'true' : 'false'));
+      paleta.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', (b as HTMLButtonElement).title && CORES_CARTAO.find((c) => c.nome === (b as HTMLButtonElement).title)?.hex === cor ? 'true' : 'false'));
+      const textoBanco = busca.el.querySelector('input')?.value.trim() ?? '';
+      let msg = '';
+      if (tipo !== 'carteira' && textoBanco && !busca.banco()) msg = ERRO_BANCO;
+      if (!msg && tipo === 'cartao' && bandeira.dataset.tocou === '1' && !bandeira.value) msg = 'Escolha a bandeira.';
+      if (!msg && tipo === 'cartao' && (fecha.value || vence.value) && (!diaOk(fecha) || !diaOk(vence))) msg = 'Dia entre 1 e 31.';
+      aviso.textContent = msg; aviso.hidden = !msg;
+      const qualErro = !msg ? '' : (tipo !== 'carteira' && textoBanco && !busca.banco()) ? 'banco' : msg.startsWith('Escolha') ? 'bandeira' : 'dias';
+      const alvo = blocos.find((b) => b.dataset.qual === qualErro);
+      if (alvo) alvo.append(aviso);
+      else form.insertBefore(aviso, salvar);
+      salvar.disabled = tipo === 'carteira' ? !nome.value.trim() : tipo === 'conta' ? !busca.banco() : !(busca.banco() && bandeira.value && diaOk(fecha) && diaOk(vence));
+    };
+    bandeira.addEventListener('change', () => { bandeira.dataset.tocou = '1'; revisar(); });
+    form.addEventListener('input', revisar);
+    revisar();
+    const foto = () => JSON.stringify({ tipo, banco: busca.banco()?.id ?? '', nome: nome.value, apelido: apelido.value, saldo: lerCampo(saldo).cents, moeda: lerCampo(saldo).moeda, limite: lerCampo(limite).cents, fatura: lerCampo(fatura).cents, bandeira: bandeira.value, fecha: fecha.value, vence: vence.value, cor });
+    const inicial = foto();
+    const modal = abrirModal({
+      titulo: editando ? 'Editar' : 'Conta ou cartão',
+      corpo: form,
+      sujo: () => foto() !== inicial,
+    });
+    apagar.addEventListener('click', () => {
+      if (!editando) return;
+      const rotulo = editando.kind === 'cartao' ? 'o cartão' : editando.kind === 'carteira' ? 'a carteira' : 'a conta';
+      if (!confirm(`Apagar ${rotulo} "${editando.name}"? Os lançamentos continuam.`)) return;
+      void tentar(async () => { await jarvis.financas.apagarConta(editando.id); modal.fechar(); fecharModais(); });
+    });
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (salvar.disabled) return;
+      const banco = busca.banco();
+      const nomeFinal = tipo === 'carteira' ? nome.value.trim() : tipo === 'cartao' ? (apelido.value.trim() || banco!.nome) : banco!.nome;
+      void tentar(async () => {
+        await jarvis.financas.salvarConta({
+          id: editando?.id, name: nomeFinal, kind: tipo,
+          opening_balance_cents: tipo === 'cartao' ? -lerCampo(fatura).cents : lerCampo(saldo).cents,
+          closing_day: tipo === 'cartao' ? Number(fecha.value) : null,
+          due_day: tipo === 'cartao' ? Number(vence.value) : null,
+          credit_limit_cents: tipo === 'cartao' && lerCampo(limite).cents > 0 ? lerCampo(limite).cents : null,
+          color: tipo === 'cartao' ? cor : null,
+          currency: tipo === 'cartao' ? 'BRL' : lerCampo(saldo).moeda,
+          brand: tipo === 'cartao' ? bandeira.value : null,
+          bank_id: tipo === 'carteira' ? null : banco!.id,
+        });
+        modal.fechar(); fecharModais();
+      });
+    });
+  }
+
+  function abrirLancamento() {
+    const form = document.createElement('form');
+    form.className = 'fn-novo'; form.autocomplete = 'off';
+    let kind: 'despesa' | 'receita' = 'despesa';
+    const pills = document.createElement('div'); pills.className = 'fn-pills';
+    const mk = (k: 'despesa' | 'receita', rotulo: string) => {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = rotulo; b.dataset.kind = k;
+      b.addEventListener('click', () => { kind = k; revisar(); });
+      return b;
+    };
+    pills.append(mk('despesa', 'Despesa'), mk('receita', 'Receita'));
+    const valor = campoDinheiro('valor', 0, 'BRL', { grande: true });
+    const descricao = document.createElement('input');
+    descricao.placeholder = 'Descrição'; descricao.maxLength = 200; descricao.required = true;
+    const catWrap = document.createElement('div'); catWrap.className = 'fn-cat';
+    const catInput = document.createElement('input');
+    catInput.placeholder = 'Categoria'; catInput.maxLength = 30; catInput.autocomplete = 'off';
+    const catLista = document.createElement('ul'); catLista.className = 'fn-cat-lista'; catLista.hidden = true;
+    const catErro = document.createElement('p'); catErro.className = 'fn-campo-erro'; catErro.hidden = true;
+    catWrap.append(catInput, catLista, catErro);
+    let contaId = '';
+    const contaBtn = document.createElement('button'); contaBtn.type = 'button'; contaBtn.className = 'fn-conta-btn';
+    const contaMenu = document.createElement('ul'); contaMenu.className = 'fn-conta-menu'; contaMenu.hidden = true;
+    const contaBox = document.createElement('div'); contaBox.className = 'fn-conta-escolha'; contaBox.append(contaBtn, contaMenu);
+    const data = document.createElement('input'); data.type = 'date'; data.required = true; data.value = hojeSP();
+    const parcelado = document.createElement('label'); parcelado.className = 'fn-check-linha';
+    const parceladoCk = document.createElement('input'); parceladoCk.type = 'checkbox';
+    parcelado.append(parceladoCk, document.createTextNode(' Parcelado?'));
+    const parcelas = document.createElement('input');
+    parcelas.type = 'number'; parcelas.min = '2'; parcelas.max = '72'; parcelas.placeholder = 'Número de parcelas'; parcelas.hidden = true;
+    const pago = document.createElement('label'); pago.className = 'fn-check-linha';
+    const pagoCk = document.createElement('input'); pagoCk.type = 'checkbox'; pagoCk.checked = true;
+    pago.append(pagoCk, document.createTextNode(' Já pago'));
+    const botao = document.createElement('button'); botao.className = 'fn-adicionar';
+    form.append(pills, valor, descricao, catWrap, contaBox, data, parcelado, parcelas, pago, botao);
+    const contaEscolhida = () => painel?.contas.find((c) => c.id === contaId) ?? null;
+    const pintarConta = () => {
+      const c = contaEscolhida();
+      contaBtn.innerHTML = c ? `${logoConta(c, 22)}<span>${esc(c.name)}</span>` : '<span>Sem conta</span>';
+      hidratarLogos(contaBtn);
+      contaMenu.innerHTML = `<li data-id=""><span>Sem conta</span></li>` + (painel?.contas ?? []).map((c) => `<li data-id="${c.id}">${logoConta(c, 22)}<span>${esc(c.name)}</span></li>`).join('');
+      hidratarLogos(contaMenu);
+    };
+    contaBtn.addEventListener('click', () => { contaMenu.hidden = !contaMenu.hidden; });
+    contaMenu.addEventListener('click', (e) => {
+      const li = (e.target as HTMLElement).closest<HTMLElement>('[data-id]');
+      if (!li) return;
+      contaId = li.dataset.id ?? ''; contaMenu.hidden = true; pintarConta(); revisar();
+    });
+    const foraConta = (e: PointerEvent) => {
+      if (!contaBox.isConnected) { document.removeEventListener('pointerdown', foraConta); return; }
+      if (!contaBox.contains(e.target as Node)) contaMenu.hidden = true;
+    };
+    document.addEventListener('pointerdown', foraConta);
+    pintarConta();
+    const doTipo = () => categorias.filter((c) => c.kind === kind && c.name);
+    const pintarCats = () => {
+      const q = catInput.value.trim().toLocaleLowerCase('pt-BR');
+      const lista = doTipo().filter((c) => !q || c.name.toLocaleLowerCase('pt-BR').includes(q));
+      const normal = normalizarCategoria(catInput.value);
+      const ja = !!normal && doTipo().some((c) => c.name.toLocaleLowerCase('pt-BR') === normal.toLocaleLowerCase('pt-BR'));
+      const criar = catInput.value.trim() && !ja ? `<li data-criar="1">+ Criar "${esc(catInput.value.trim())}"</li>` : '';
+      catLista.innerHTML = lista.map((c) => `<li data-nome="${esc(c.name)}"><i class="fn-ponto" style="background:${esc(c.color || '#7fd8ff')}"></i><span>${esc(c.name)}</span></li>`).join('') + criar;
+      catLista.hidden = !lista.length && !criar;
+    };
+    const aceitar = async (bruto: string) => {
+      const nomeCat = normalizarCategoria(bruto);
+      if (!nomeCat) { catErro.textContent = 'Use só letras, espaço e hífen (2 a 30).'; catErro.hidden = false; return; }
+      const checagem = await jarvis.financas.verificarCategoria(nomeCat);
+      if (!checagem.correta) {
+        const sug = normalizarCategoria(checagem.sugestao) || checagem.sugestao;
+        catErro.replaceChildren();
+        catErro.append(`"${bruto.trim()}" não parece certo.`);
+        if (sug) {
+          catErro.append(` Você quis dizer "${sug}"? `);
+          const usar = document.createElement('button');
+          usar.type = 'button'; usar.className = 'fn-usar'; usar.textContent = `Usar "${sug}"`;
+          usar.addEventListener('click', () => { void aceitar(sug); });
+          catErro.append(usar);
+        }
+        catErro.hidden = false;
+        return;
+      }
+      const final = normalizarCategoria(checagem.sugestao) || nomeCat;
+      const cor = ['#7fd8ff', '#5cf2d6', '#b58cff', '#ffc56b', '#ff6b81', '#8eb4ff', '#d4e4f5'][categorias.length % 7]!;
+      try {
+        await jarvis.financas.criarCategoria(final, kind, cor);
+        categorias = await jarvis.financas.garantirCategoriasPadrao();
+      } catch {
+        if (!categorias.some((c) => c.kind === kind && c.name === final)) categorias.push({ id: '', name: final, kind, color: cor });
+      }
+      catInput.value = final; catErro.hidden = true; catLista.hidden = true; revisar();
+    };
+    catInput.addEventListener('input', () => { catErro.hidden = true; pintarCats(); revisar(); });
+    catInput.addEventListener('focus', pintarCats);
+    catLista.addEventListener('click', (e) => {
+      const li = (e.target as HTMLElement).closest<HTMLElement>('li');
+      if (!li) return;
+      if (li.dataset.criar) { void aceitar(catInput.value); return; }
+      if (li.dataset.nome) { catInput.value = li.dataset.nome; catLista.hidden = true; revisar(); }
+    });
+    const revisar = () => {
+      const conta = contaEscolhida();
+      pills.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', (b as HTMLButtonElement).dataset.kind === kind ? 'true' : 'false'));
+      parcelado.hidden = !(kind === 'despesa' && conta?.kind === 'cartao');
+      parcelas.hidden = parcelado.hidden || !parceladoCk.checked;
+      pago.hidden = conta?.kind !== 'conta';
+      botao.textContent = kind === 'receita' ? 'Lançar receita' : 'Lançar despesa';
+      const cat = catInput.value.trim();
+      const catOk = !cat || doTipo().some((c) => c.name.toLocaleLowerCase('pt-BR') === cat.toLocaleLowerCase('pt-BR'));
+      botao.disabled = lerCampo(valor).cents <= 0 || !descricao.value.trim() || !catOk;
+      if (!parcelado.hidden && parceladoCk.checked && !parcelas.value) parcelas.value = '2';
+    };
+    parceladoCk.addEventListener('change', revisar);
+    valor.addEventListener('input', revisar);
+    descricao.addEventListener('input', revisar);
+    revisar();
+    const foto = () => `${kind}|${lerCampo(valor).cents}|${descricao.value}|${catInput.value}|${contaId}|${data.value}`;
+    const inicial = foto();
+    const modal = abrirModal({ titulo: 'Lançar', corpo: form, sujo: () => foto() !== inicial });
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (botao.disabled) return;
+      const conta = contaEscolhida();
+      const lido = lerCampo(valor);
+      void tentar(async () => {
+        await jarvis.financas.registrar({
+          kind, amount_cents: lido.cents, currency: lido.moeda, description: descricao.value.trim(),
+          category: catInput.value.trim() || null, account_id: contaId || null, occurred_on: data.value || hojeSP(),
+          paid: conta?.kind === 'cartao' ? false : conta?.kind === 'conta' ? pagoCk.checked : true,
+          parcelas: !parcelado.hidden && parceladoCk.checked ? Math.max(2, Number(parcelas.value) || 2) : 1,
+        });
+        if (mesDe(data.value || hojeSP()) !== mes) mes = mesDe(data.value || hojeSP());
+        modal.fechar();
+      });
+    });
+  }
+
+  function abrirEdicao(id: string) {
+    const conta = painel?.contas.find((c) => c.id === id);
+    if (conta) abrirFormaConta(conta);
+  }
+  function cliqueConta(e: Event) {
+    const alvo = e.target as HTMLElement;
+    const salvarBanco = alvo.closest<HTMLElement>('.fn-salvar-banco');
+    if (salvarBanco) {
+      e.preventDefault(); e.stopPropagation();
+      const conta = painel?.contas.find((c) => c.id === salvarBanco.dataset.id);
+      const banco = conta ? acharBanco(conta.name) : null;
+      if (conta && banco) void tentar(() => jarvis.financas.salvarConta({
+        id: conta.id, name: conta.name, kind: conta.kind, opening_balance_cents: conta.opening_balance_cents,
+        closing_day: conta.closing_day, due_day: conta.due_day, credit_limit_cents: conta.credit_limit_cents,
+        color: conta.color, currency: conta.currency, brand: conta.brand, bank_id: banco.id,
+      }));
+      return;
+    }
+    const el = alvo.closest<HTMLElement>('[data-conta]');
+    if (el?.dataset.conta) abrirEdicao(el.dataset.conta);
+  }
+
   $<HTMLElement>('.fn-mes-nome').textContent = mesTitulo(mes);
   aplicarOlho();
-  $<HTMLButtonElement>('.fn-mes-ant').onclick = () => {
-    mes = mesDe(somarMeses(`${mes}-01`, -1));
-    $<HTMLElement>('.fn-mes-nome').textContent = mesTitulo(mes);
-    recarregar();
-  };
-  $<HTMLButtonElement>('.fn-mes-prox').onclick = () => {
-    mes = mesDe(somarMeses(`${mes}-01`, 1));
-    $<HTMLElement>('.fn-mes-nome').textContent = mesTitulo(mes);
-    recarregar();
-  };
+  $<HTMLButtonElement>('.fn-mes-ant').onclick = () => { mes = mesDe(somarMeses(`${mes}-01`, -1)); recarregar(); };
+  $<HTMLButtonElement>('.fn-mes-prox').onclick = () => { mes = mesDe(somarMeses(`${mes}-01`, 1)); recarregar(); };
   $<HTMLButtonElement>('.fn-olho').onclick = () => {
     ocultar = !ocultar;
-    try { localStorage.setItem('fin-ocultar', ocultar ? '1' : '0'); } catch { /* a escolha vale nesta tela */ }
+    try { localStorage.setItem('fin-ocultar', ocultar ? '1' : '0'); } catch { /* vale nesta tela */ }
     aplicarOlho();
   };
-  $<HTMLButtonElement>('.fn-lancar').onclick = () => {
-    if ($<HTMLElement>('.fn-gaveta').hidden) abrirGaveta();
-    else fecharGaveta();
+  $<HTMLButtonElement>('.fn-lancar').onclick = () => abrirLancamento();
+  $<HTMLButtonElement>('.fn-nova').onclick = () => abrirFormaConta(null);
+  $<HTMLButtonElement>('.fn-ver-tudo').onclick = () => {
+    const box = document.createElement('div');
+    box.innerHTML = htmlLista(true);
+    hidratarLogos(box);
+    box.addEventListener('click', cliqueConta);
+    abrirModal({ titulo: 'Contas e cartões', corpo: box });
   };
-  $<HTMLButtonElement>('.fn-fechar').onclick = fecharGaveta;
-  $<HTMLElement>('.fn-velo').onclick = fecharGaveta;
-
-  const buscaEl = $<HTMLInputElement>('.fn-busca');
-  buscaEl.oninput = () => { busca = buscaEl.value; desenharTabela(); };
-  $<HTMLSelectElement>('.fn-filtro-tipo').onchange = (e) => { tipo = (e.target as HTMLSelectElement).value; desenharTabela(); };
-  $<HTMLSelectElement>('.fn-filtro-conta').onchange = (e) => {
-    filtroConta = (e.target as HTMLSelectElement).value;
-    raiz.querySelectorAll<HTMLElement>('.fn-cc').forEach((el) => el.classList.toggle('fn-sel', el.dataset.conta === filtroConta && filtroConta !== ''));
-    desenharTabela();
-  };
-
-  const form = $<HTMLFormElement>('.fn-novo');
-  const data = form.elements.namedItem('occurred_on') as HTMLInputElement;
-  data.value = hojeSP();
-  form.onsubmit = (e) => {
-    e.preventDefault();
-    const f = new FormData(form);
-    const lido = lerCampo(valorCampo);
-    if (lido.cents <= 0) return erro('Valor inválido. Ex.: 45,90');
-    const n = {
-      kind: f.get('kind') === 'receita' ? 'receita' as const : 'despesa' as const,
-      amount_cents: lido.cents,
-      currency: lido.moeda,
-
-      description: String(f.get('description') ?? '').trim(),
-      category: String(f.get('category') ?? '').trim() || null,
-      account_id: String(f.get('account_id') ?? '') || null,
-      occurred_on: String(f.get('occurred_on') ?? hojeSP()),
-      paid: f.get('a_pagar') ? false : undefined,
-      parcelas: Number(f.get('parcelas')) || 1,
-    };
-    void tentar(async () => {
-      await jarvis.financas.registrar(n);
-      const conta = n.account_id;
-      form.reset();
-      zerarCampo(valorCampo);
-      data.value = hojeSP();
-
-      (form.elements.namedItem('account_id') as HTMLSelectElement).value = conta ?? '';
-      if (mesDe(n.occurred_on) !== mes) mes = mesDe(n.occurred_on);
-      fecharGaveta();
-    });
-  };
-
   raiz.addEventListener('click', (e) => {
     const alvo = e.target as HTMLElement;
+    if (alvo.closest('.fn-ccs')) { cliqueConta(e); return; }
     const item = alvo.closest<HTMLElement>('.fn-linha');
     if (item) {
       const l = lancs.find((x) => x.id === item.dataset.id);
@@ -701,89 +845,33 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
       return;
     }
     const v = alvo.closest<HTMLLIElement>('.fn-vencer li[data-id]');
-    if (v) {
-      if (alvo.closest('.fn-x') && v.dataset.tipo === 'fixa') {
-        const f = painel?.fixas.find((x) => x.id === v.dataset.id);
-        if (f && confirm(`Apagar a conta fixa "${f.description}"?`)) void tentar(() => jarvis.financas.apagarFixa(f.id));
-        return;
-      }
-      if (alvo.closest('.fn-pagar')) {
-        if (v.dataset.tipo === 'fixa') {
-          const f = painel?.fixas.find((x) => x.id === v.dataset.id);
-          if (f) void tentar(() => jarvis.financas.pagarFixa(f as Fixa));
-        } else if (v.dataset.tipo === 'fatura') {
-          const ids = (v.dataset.ids ?? '').split(',').filter(Boolean);
-          void tentar(async () => { for (const id of ids) await jarvis.financas.marcarPago(id, true); });
-        } else void tentar(() => jarvis.financas.marcarPago(v.dataset.id!, true));
-        return;
-      }
+    if (!v) return;
+    if (alvo.closest('.fn-x') && v.dataset.tipo === 'fixa') {
+      const f = painel?.fixas.find((x) => x.id === v.dataset.id);
+      if (f && confirm(`Apagar a conta fixa "${f.description}"?`)) void tentar(() => jarvis.financas.apagarFixa(f.id));
+      return;
     }
-    const cc = alvo.closest<HTMLElement>('.fn-cc, .fn-conta');
-    if (cc) {
-      const id = cc.dataset.conta ?? '';
-      if (alvo.closest('.fn-x')) {
-        const conta = painel?.contas.find((x) => x.id === id);
-        if (conta && confirm(`Apagar a conta "${conta.name}"? Os lançamentos dela continuam.`)) void tentar(() => jarvis.financas.apagarConta(conta.id));
-        return;
-      }
-      if (cc.classList.contains('fn-cc')) {
-        filtroConta = filtroConta === id ? '' : id;
-        $<HTMLSelectElement>('.fn-filtro-conta').value = filtroConta;
-        raiz.querySelectorAll<HTMLElement>('.fn-cc').forEach((el) => el.classList.toggle('fn-sel', el.dataset.conta === filtroConta && filtroConta !== ''));
-        desenharTabela();
-      }
+    if (alvo.closest('.fn-pagar')) {
+      if (v.dataset.tipo === 'fixa') {
+        const f = painel?.fixas.find((x) => x.id === v.dataset.id);
+        if (f) void tentar(() => jarvis.financas.pagarFixa(f));
+      } else if (v.dataset.tipo === 'fatura') {
+        const ids = (v.dataset.ids ?? '').split(',').filter(Boolean);
+        void tentar(async () => { for (const id of ids) await jarvis.financas.marcarPago(id, true); });
+      } else void tentar(() => jarvis.financas.marcarPago(v.dataset.id!, true));
     }
   });
-
-  const fc = $<HTMLFormElement>('.fn-form-conta');
-  const tipoConta = fc.elements.namedItem('kind') as HTMLSelectElement;
-  const avisoBanco = fc.querySelector<HTMLElement>('.fn-banco-erro')!;
-  const nomeContaEl = fc.elements.namedItem('name') as HTMLInputElement;
-  const atualizarBanco = () => {
-    saldoCampo.hidden = tipoConta.value === 'cartao';
-    $<HTMLElement>('.fn-saldo-rotulo').hidden = tipoConta.value === 'cartao';
-    if (tipoConta.value !== 'conta') { avisoBanco.hidden = true; return; }
-    const nome = nomeContaEl.value.trim();
-    avisoBanco.hidden = !nome || bancoCompativel(nome);
-  };
-  tipoConta.onchange = () => {
-    $<HTMLDivElement>('.fn-dias').hidden = tipoConta.value !== 'cartao';
-    atualizarBanco();
-  };
-  nomeContaEl.addEventListener('input', atualizarBanco);
-  fc.onsubmit = (e) => {
-    e.preventDefault();
-    const f = new FormData(fc);
-    const kind = String(f.get('kind')) as ContaFin['kind'];
-    const nome = String(f.get('name') ?? '');
-    const banco = kind === 'conta' ? acharBanco(nome) : null;
-    if (kind === 'conta' && !banco) { avisoBanco.hidden = false; return; }
-    const saldo = lerCampo(saldoCampo);
-    const limite = lerCampo(limiteCampo);
-    const fatura = lerCampo(faturaCampo);
-    const moedaConta = kind === 'cartao' ? fatura.moeda : saldo.moeda;
-    void tentar(async () => {
-      await jarvis.financas.salvarConta({
-        name: nome, kind,
-        opening_balance_cents: kind === 'cartao' ? -fatura.cents : saldo.cents,
-        closing_day: Number(f.get('closing_day')) || null, due_day: Number(f.get('due_day')) || null,
-        credit_limit_cents: kind === 'cartao' && limite.cents > 0 ? limite.cents : null,
-        color: kind === 'cartao' ? String(f.get('color') ?? '') : null,
-        currency: moedaConta,
-        brand: kind === 'cartao' ? (String(f.get('brand') ?? '') || null) : null,
-        bank_id: banco?.id ?? null,
-      });
-      fc.reset();
-      zerarCampo(saldoCampo);
-      zerarCampo(limiteCampo);
-      zerarCampo(faturaCampo);
-      $<HTMLDivElement>('.fn-dias').hidden = true;
-      saldoCampo.hidden = false;
-      avisoBanco.hidden = true;
-      $<HTMLDetailsElement>('.fn-nova-conta').open = false;
-    });
-  };
-
+  $<HTMLInputElement>('.fn-busca').oninput = (e) => { busca = (e.target as HTMLInputElement).value; desenharTabela(); };
+  $<HTMLSelectElement>('.fn-filtro-tipo').onchange = (e) => { tipoFiltro = (e.target as HTMLSelectElement).value; desenharTabela(); };
+  const filtroBtn = $<HTMLButtonElement>('.fn-filtro-conta');
+  const filtroMenu = $<HTMLElement>('.fn-filtro-menu');
+  filtroBtn.onclick = () => { filtroMenu.hidden = !filtroMenu.hidden; filtroBtn.setAttribute('aria-expanded', filtroMenu.hidden ? 'false' : 'true'); };
+  filtroMenu.addEventListener('click', (e) => {
+    const li = (e.target as HTMLElement).closest<HTMLElement>('[data-id]');
+    if (!li) return;
+    filtroConta = li.dataset.id ?? ''; filtroMenu.hidden = true; assinatura = ''; aplicar();
+  });
+  document.addEventListener('pointerdown', (e) => { if (!filtroBtn.parentElement?.contains(e.target as Node)) filtroMenu.hidden = true; });
 
   const ff = $<HTMLFormElement>('.fn-form-fixa');
   const terminaEl = ff.elements.namedItem('termina') as HTMLInputElement;
@@ -811,7 +899,6 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     e.preventDefault();
     const f = new FormData(ff);
     const lido = lerCampo(fixaCampo);
-    const d = Number(f.get('day_of_month'));
     if (lido.cents <= 0) return erro('Valor inválido. Ex.: 1.500,00');
     const n = Number(f.get('parcelas'));
     const termina = String(f.get('termina') ?? '');
@@ -830,15 +917,12 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     }
     void tentar(async () => {
       await jarvis.financas.salvarFixa({
-        description: String(f.get('description') ?? ''), amount_cents: lido.cents, day_of_month: d,
+        description: String(f.get('description') ?? ''), amount_cents: lido.cents, day_of_month: Number(f.get('day_of_month')),
         currency: lido.moeda, ends_on, total_installments,
       });
-      ff.reset();
-      zerarCampo(fixaCampo);
-      $<HTMLDetailsElement>('.fn-nova-fixa').open = false;
+      ff.reset(); zerarCampo(fixaCampo); $<HTMLDetailsElement>('.fn-nova-fixa').open = false;
     });
   };
-
   recarregar();
   return { recarregar };
 }

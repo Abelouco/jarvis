@@ -364,3 +364,158 @@ export function parcelasAtivas(
       valor_parcela_cents: r.valor_parcela_cents, restante_cents: r.restante_cents,
     }));
 }
+
+const diasEntre = (de: string, ate: string) =>
+  Math.round((Date.parse(`${ate}T12:00:00Z`) - Date.parse(`${de}T12:00:00Z`)) / 86_400_000);
+
+function comprasAbertas(
+  contaId: string,
+  lancs: Pick<LancamentoFin, 'kind' | 'account_id' | 'paid' | 'occurred_on' | 'amount_cents'>[],
+  de: string,
+  ate: string,
+): number {
+  let s = 0;
+  for (const l of lancs) {
+    if (l.kind === 'despesa' && l.account_id === contaId && !l.paid && l.occurred_on >= de && l.occurred_on < ate) {
+      s += l.amount_cents;
+    }
+  }
+  return s;
+}
+
+export interface StatusCartao {
+  fatura_cents: number;
+  /** AAAA-MM-DD do vencimento que a tela deve mostrar. */
+  vence_em: string;
+  /** Dias até o vencimento. Negativo quando já venceu. */
+  dias: number;
+  /** null quando o cartão não tem limite. */
+  uso_pct: number | null;
+  situacao: 'ok' | 'hoje' | 'vencida';
+}
+
+/**
+ * Situação da fatura que importa agora: a atrasada ainda aberta, ou a próxima que ainda não venceu.
+ * O percentual usa a dívida inteira do cartão (fatura informada + compras em aberto).
+ */
+export function statusCartao(
+  conta: Pick<ContaFin, 'id' | 'kind' | 'closing_day' | 'due_day' | 'opening_balance_cents' | 'credit_limit_cents'>,
+  lancamentos: LancamentoFin[],
+  hoje: string,
+): StatusCartao {
+  const meses = [0, 1, 2, 3].map((i) => mesDe(somarMeses(hoje, i - 1)));
+  const ciclos = meses.map((mes) => {
+    const p = periodoDaFatura(conta, mes);
+    return { ...p, mes, aberta: comprasAbertas(conta.id, lancamentos, p.de, p.ate) };
+  });
+  const atrasado = ciclos.find((c) => c.vencimento < hoje && c.aberta > 0);
+  const futuro = ciclos.find((c) => c.vencimento >= hoje);
+  const escolhido = atrasado ?? futuro ?? ciclos[ciclos.length - 1]!;
+  let fatura = escolhido.aberta;
+  if (escolhido.mes === faturaDaCompra(conta, hoje).mes) fatura += faturaInicialRestante(conta, lancamentos);
+  const dias = diasEntre(hoje, escolhido.vencimento);
+  const uso = usoCartao(dividaCartao(conta, lancamentos), conta.credit_limit_cents);
+  return {
+    fatura_cents: fatura,
+    vence_em: escolhido.vencimento,
+    dias,
+    uso_pct: uso ? uso.pct : null,
+    situacao: dias < 0 ? 'vencida' : dias === 0 ? 'hoje' : 'ok',
+  };
+}
+
+export interface ProximoVencimento {
+  tipo: 'lancamento' | 'fixa' | 'fatura';
+  id: string;
+  ids: string[];
+  descricao: string;
+  valor: number;
+  vence: string;
+  kind: 'despesa' | 'receita';
+  atrasada: boolean;
+}
+
+/**
+ * Uma linha por conta fixa (a atrasada mais antiga, ou a próxima), uma fatura por cartão
+ * e cada lançamento a pagar uma vez. Fixa já encerrada não entra.
+ */
+export function proximosVencimentos(
+  fixas: (FixaFin & { created_at?: string | null })[],
+  cartoes: Pick<ContaFin, 'id' | 'name' | 'kind' | 'closing_day' | 'due_day' | 'opening_balance_cents' | 'credit_limit_cents'>[],
+  lancamentos: LancamentoFin[],
+  hoje: string,
+): ProximoVencimento[] {
+  const itens: ProximoVencimento[] = [];
+  const idsCartao = new Set(cartoes.filter((c) => c.kind === 'cartao').map((c) => c.id));
+
+  for (const f of fixas) {
+    if (!f.active) continue;
+    if (f.ends_on && mesDe(f.ends_on) < mesDe(hoje)) continue;
+    const inicio = f.created_at ? mesDe(f.created_at) : mesDe(somarMeses(hoje, -1));
+    const atrasadas: string[] = [];
+    let futura: string | null = null;
+    for (let i = 0; i < 36; i++) {
+      const mes = mesDe(somarMeses(`${inicio}-01`, i));
+      if (mes > mesDe(somarMeses(hoje, 14))) break;
+      const vence = vencimentoFixa(f, mes, f.created_at ?? undefined);
+      if (!vence) continue;
+      const lancada = lancamentos.some((l) => l.recurring_id === f.id && mesDe(l.occurred_on) === mes);
+      if (lancada) continue;
+      if (vence < hoje) atrasadas.push(vence);
+      else if (!futura) futura = vence;
+    }
+    const vence = atrasadas[0] ?? futura;
+    if (!vence) continue;
+    itens.push({
+      tipo: 'fixa', id: f.id, ids: [f.id], descricao: f.description,
+      valor: f.amount_cents, vence, kind: f.kind, atrasada: vence < hoje,
+    });
+  }
+
+  for (const c of cartoes) {
+    if (c.kind !== 'cartao') continue;
+    const st = statusCartao(c, lancamentos, hoje);
+    if (st.fatura_cents <= 0) continue;
+    const periodo = periodoDaFatura(c, st.vence_em.slice(0, 7));
+    const ids = lancamentos
+      .filter((l) => l.account_id === c.id && l.kind === 'despesa' && !l.paid && l.occurred_on >= periodo.de && l.occurred_on < periodo.ate)
+      .map((l) => l.id);
+    itens.push({
+      tipo: 'fatura', id: c.id, ids, descricao: `Fatura ${c.name}`,
+      valor: st.fatura_cents, vence: st.vence_em, kind: 'despesa', atrasada: st.situacao === 'vencida',
+    });
+  }
+
+  for (const l of lancamentos) {
+    if (l.paid || l.kind === 'transferencia') continue;
+    if (l.account_id && idsCartao.has(l.account_id)) continue;
+    const vence = l.due_on ?? l.occurred_on;
+    itens.push({
+      tipo: 'lancamento', id: l.id, ids: [l.id], descricao: l.description,
+      valor: l.amount_cents, vence, kind: l.kind, atrasada: vence < hoje,
+    });
+  }
+
+  return itens.sort((a, b) => Number(b.atrasada) - Number(a.atrasada) || a.vence.localeCompare(b.vence) || a.descricao.localeCompare(b.descricao, 'pt-BR'));
+}
+
+/**
+ * "mercado" → "Mercado", "ifood" → "Ifood", "PIX" fica "PIX".
+ * null quando não tem 2 a 30 letras (acento, espaço e hífen entram).
+ */
+export function normalizarCategoria(txt: string): string | null {
+  const limpo = txt.trim().replace(/\s+/g, ' ');
+  if (limpo.length < 2 || limpo.length > 30) return null;
+  if (!/^[\p{L}]+(?:[ -][\p{L}]+)*$/u.test(limpo)) return null;
+  const palavras = limpo.split(' ').map((palavra) => palavra.split('-').map((pedaco) => {
+    const maiuscula = pedaco.toLocaleUpperCase('pt-BR');
+    const minuscula = pedaco.toLocaleLowerCase('pt-BR');
+    if (pedaco.length >= 2 && pedaco === maiuscula && pedaco !== minuscula) return pedaco;
+    return minuscula;
+  }).join('-'));
+  let s = palavras.join(' ');
+  const primeira = s.charAt(0);
+  const alta = primeira.toLocaleUpperCase('pt-BR');
+  if (primeira !== alta) s = alta + s.slice(1);
+  return s;
+}

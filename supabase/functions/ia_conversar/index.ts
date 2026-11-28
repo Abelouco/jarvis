@@ -18,7 +18,7 @@ import './lembretes.ts'; // registra as ferramentas de lembretes no planejador
 import './projetos.ts'; // idem, projetos
 import './avisos.ts'; // idem, ajustes dos avisos (Fase 3)
 import { pareceEmail } from './email.ts'; // e e-mail pelo Gmail (Fase 4); importar já registra
-import { pareceFinancas } from './financas.ts'; // e finanças (Fase 4 · etapa 6)
+import { pareceFinancas, verificarCategoria } from './financas.ts'; // e finanças (Fase 4 · etapa 6)
 import { pareceComputador, PEDE_TELA, sessaoControleAtiva, verTelaDireto } from './computador.ts'; // e o PC (Fase 4 · etapa 7); importar já registra
 import { blocoLicoes, licoesAtivas, registrarFeedback, type Licao } from './licoes.ts'; // e lições (Fase 4)
 import { contagemDoNucleo, PERGUNTA_SOBRE_SI, SOBRE_O_NUCLEO } from './autoconhecimento.ts';
@@ -172,6 +172,8 @@ Deno.serve(async (req) => {
   let corpo: {
     conversation_id?: string; message_id?: string; text?: string; app?: string; voz?: boolean;
     feedback?: { message_id?: string; rating?: string | null; reason?: string };
+    acao?: string;
+    nome?: string;
   };
   try {
     corpo = await req.json();
@@ -182,6 +184,9 @@ Deno.serve(async (req) => {
   if (corpo.feedback) {
     const r = await registrarFeedback(sb, corpo.feedback).catch((e) => `Erro: ${e instanceof Error ? e.message : e}`);
     return typeof r === 'string' ? responder(400, { erro: r }) : responder(200, r);
+  }
+  if (corpo.acao === 'verificar_categoria') {
+    return responder(200, await verificarCategoria(String(corpo.nome ?? '')));
   }
   const texto = (corpo.text ?? '').trim();
   if (!corpo.conversation_id || !UUID.test(corpo.conversation_id)) return responder(400, { erro: 'conversation_id inválido.' });

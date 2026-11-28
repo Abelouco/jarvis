@@ -30,6 +30,22 @@ export interface NovoLancamento {
   currency?: string | null;
 }
 
+export interface CategoriaFin {
+  id: string;
+  name: string;
+  kind: 'despesa' | 'receita';
+  color: string | null;
+}
+
+export const CATEGORIAS_PADRAO: { name: string; kind: CategoriaFin['kind']; color: string }[] = [
+  { name: 'Mercado', kind: 'despesa', color: '#7fd8ff' },
+  { name: 'Transporte', kind: 'despesa', color: '#5cf2d6' },
+  { name: 'Moradia', kind: 'despesa', color: '#b58cff' },
+  { name: 'Contas', kind: 'despesa', color: '#ffc56b' },
+  { name: 'Lazer', kind: 'despesa', color: '#ff6b81' },
+  { name: 'Saúde', kind: 'despesa', color: '#8eb4ff' },
+  { name: 'Salário', kind: 'receita', color: '#5cf2d6' },
+];
 export interface PainelFinancas {
   mes: string;
   contas: (ContaFin & { saldo: number })[];
@@ -155,9 +171,9 @@ export function criarFinancas(sb: SupabaseClient, hoje: () => string) {
       // No cartão, limite e cor entram. Fora dele, ficam vazios. Atualizar sem o campo não apaga o que já estava.
       if (!c.id || c.credit_limit_cents !== undefined) linha.credit_limit_cents = c.kind === 'cartao' ? limite : null;
       if (!c.id || c.color !== undefined) linha.color = c.kind === 'cartao' ? cor : null;
-      if (!c.id || c.currency) linha.currency = moedaFin(c.currency);
+      if (!c.id || c.currency) linha.currency = c.kind === 'cartao' ? 'BRL' : moedaFin(c.currency);
       if (!c.id || c.brand !== undefined) linha.brand = c.kind === 'cartao' ? (c.brand || null) : null;
-      if (!c.id || c.bank_id !== undefined) linha.bank_id = c.kind === 'conta' ? (c.bank_id || null) : null;
+      if (!c.id || c.bank_id !== undefined) linha.bank_id = c.kind === 'carteira' ? null : (c.bank_id || null);
       if (c.id) return mudar('fin_accounts', c.id, linha, 'financas_salvar_conta_ou_cartao');
       const { data, error } = await sb.from('fin_accounts').insert(linha).select(CAMPOS_C).single();
       falhou(error);
@@ -180,6 +196,50 @@ export function criarFinancas(sb: SupabaseClient, hoje: () => string) {
       }).select(CAMPOS_F).single();
       falhou(error);
       await recibo('financas_registrar_fixa', 'fin_recurring', null, data as Fixa);
+    },
+
+    async categorias(): Promise<CategoriaFin[]> {
+      const { data, error } = await sb.from('fin_categories').select('id, name, kind, color').is('deleted_at', null).order('name');
+      falhou(error);
+      return (data ?? []) as CategoriaFin[];
+    },
+
+    /** Primeira abertura: sem nenhuma categoria, grava as 7. Sem a tabela, devolve as 7 na memória. */
+    async garantirCategoriasPadrao(): Promise<CategoriaFin[]> {
+      try {
+        const atuais = await api.categorias();
+        if (atuais.length) return atuais;
+        for (const c of CATEGORIAS_PADRAO) {
+          const { error } = await sb.from('fin_categories').insert({ name: c.name, kind: c.kind, color: c.color });
+          if (error && !/duplicate|unique/i.test(error.message)) throw new Error(error.message);
+        }
+        return await api.categorias();
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (/fin_categories|schema cache|does not exist|PGRST205|Could not find/i.test(msg)) {
+          return CATEGORIAS_PADRAO.map((c) => ({ id: '', name: c.name, kind: c.kind, color: c.color }));
+        }
+        throw e instanceof Error ? e : new Error(msg);
+      }
+    },
+
+    async criarCategoria(name: string, kind: CategoriaFin['kind'], color: string | null) {
+      const { data, error } = await sb.from('fin_categories').insert({ name, kind, color }).select('id, name, kind, color').single();
+      falhou(error);
+      await recibo('financas_criar_categoria', 'fin_categories', null, data as CategoriaFin);
+      return data as CategoriaFin;
+    },
+
+    /** Ortografia no Groq. Se a função ainda não foi publicada, aceita para não travar o dono. */
+    async verificarCategoria(nome: string): Promise<{ correta: boolean; sugestao: string }> {
+      try {
+        const { data, error } = await sb.functions.invoke('ia_conversar', { body: { acao: 'verificar_categoria', nome } });
+        const r = data as { correta?: unknown; sugestao?: unknown } | null;
+        if (error || !r || typeof r.correta !== 'boolean') return { correta: true, sugestao: nome };
+        return { correta: r.correta, sugestao: typeof r.sugestao === 'string' && r.sugestao ? r.sugestao : nome };
+      } catch {
+        return { correta: true, sugestao: nome };
+      }
     },
 
     async apagarFixa(id: string) {

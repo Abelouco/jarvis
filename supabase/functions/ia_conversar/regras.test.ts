@@ -427,7 +427,7 @@ test('e-mail: escolha por critério só aceita números da lista', () => {
 
 // ---------- finanças (Fase 4 · etapa 6) ----------
 import {
-  aVencer, centavos, comparativo, dividaCartao, faturaDaCompra, parcelasAtivas, parcelar, periodoDaFatura, porCategoria, progressoFixa, reais, resumoMes, saldo, serieMeses, somarMeses, usoCartao, vencimentoFixa,
+  aVencer, centavos, comparativo, dividaCartao, faturaDaCompra, parcelasAtivas, parcelar, periodoDaFatura, porCategoria, progressoFixa, reais, resumoMes, saldo, serieMeses, somarMeses, normalizarCategoria, proximosVencimentos, statusCartao, usoCartao, vencimentoFixa,
   type ContaFin, type FixaFin, type LancamentoFin,
 } from './financas_regras.ts';
 
@@ -575,6 +575,60 @@ test('finanças: comparativo e uso do limite do cartão', () => {
   assert.equal(usoCartao(100, 0), null);
   assert.equal(usoCartao(100, undefined), null);
 });
+
+test('finanças: status do cartão', () => {
+  const cartao = (extra: Partial<ContaFin> = {}): ContaFin => ({
+    id: 'k', name: 'Nubank', kind: 'cartao', opening_balance_cents: 0,
+    closing_day: 1, due_day: 10, credit_limit_cents: 100000, ...extra,
+  });
+  const amanha = statusCartao(cartao(), [], '2026-11-09');
+  assert.equal(amanha.situacao, 'ok');
+  assert.equal(amanha.dias, 1);
+  assert.equal(amanha.vence_em, '2026-11-10');
+  const noDia = statusCartao(cartao(), [], '2026-11-10');
+  assert.equal(noDia.situacao, 'hoje');
+  assert.equal(noDia.dias, 0);
+  const atraso = statusCartao(cartao(), [
+    L({ account_id: 'k', paid: false, occurred_on: '2026-10-20', amount_cents: 5000 }),
+  ], '2026-11-28');
+  assert.equal(atraso.situacao, 'vencida');
+  assert.equal(atraso.dias, -18);
+  assert.equal(atraso.vence_em, '2026-11-10');
+  assert.equal(statusCartao(cartao({ credit_limit_cents: null }), [], '2026-11-09').uso_pct, null);
+});
+
+test('finanças: próximo vencimento, uma vez por conta fixa', () => {
+  const base = {
+    description: 'Aluguel', kind: 'despesa' as const, amount_cents: 100, day_of_month: 5,
+    active: true, until: null, account_id: null, category: null, created_at: '2026-11-01',
+  };
+  const mensal = { ...base, id: 'f' };
+  const um = proximosVencimentos([mensal], [], [], '2026-11-20');
+  assert.equal(um.length, 1);
+  assert.equal(um[0]!.vence, '2026-11-05');
+  assert.equal(um[0]!.atrasada, true);
+  const pago = L({ recurring_id: 'f', occurred_on: '2026-11-05', paid: true });
+  const prox = proximosVencimentos([mensal], [], [pago], '2026-11-20');
+  assert.equal(prox.length, 1);
+  assert.equal(prox[0]!.vence, '2026-12-05');
+  const aluguel = { ...base, id: 'a', description: 'Aluguel', day_of_month: 10 };
+  const net = { ...base, id: 'n', description: 'Internet', day_of_month: 30 };
+  assert.deepEqual(proximosVencimentos([net, aluguel], [], [], '2026-11-28').map((v) => v.descricao), ['Aluguel', 'Internet']);
+  const acabou = { ...base, id: 'z', description: 'Acabou', ends_on: '2026-10-01', created_at: '2026-01-01' };
+  assert.equal(proximosVencimentos([acabou], [], [], '2026-11-20').length, 0);
+});
+
+test('finanças: categoria escrita certo', () => {
+  assert.equal(normalizarCategoria('mercado'), 'Mercado');
+  assert.equal(normalizarCategoria('ifood'), 'Ifood');
+  assert.equal(normalizarCategoria('PIX'), 'PIX');
+  assert.equal(normalizarCategoria('  conta   de luz '), 'Conta de luz');
+  assert.equal(normalizarCategoria('PIX mercado'), 'PIX mercado');
+  assert.equal(normalizarCategoria('a'), null);
+  assert.equal(normalizarCategoria('mercado1'), null);
+  assert.equal(normalizarCategoria('x'.repeat(31)), null);
+});
+
 
 test('finanças: dívida do cartão inclui a fatura em aberto e as parcelas futuras', () => {
   const cartao: ContaFin = {

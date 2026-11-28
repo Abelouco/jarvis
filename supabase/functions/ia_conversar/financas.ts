@@ -7,10 +7,11 @@ import {
   dataHumana, falha, pedirConfirmacao, recibo, registrar, resolverQuando, type Ctx, type ResultadoFerramenta,
 } from './tarefas.ts';
 import {
-  aVencer, centavos, dividaCartao, faturaDaCompra, mesDe, parcelar, periodoDaFatura, reais, resumoMes, saldo, somarMeses, usoCartao,
+  aVencer, centavos, dividaCartao, faturaDaCompra, mesDe, parcelar, periodoDaFatura, reais, resumoMes, saldo, somarMeses, normalizarCategoria, usoCartao,
   type ContaFin, type FixaFin, type LancamentoFin,
 } from './financas_regras.ts';
 import { acharBanco, ERRO_BANCO } from './bancos.ts';
+import { conversar } from './provedores.ts';
 
 const DETECTOR =
   /\b(gast\w*|despesas?|receitas?|salario|paguei|pagar|pagamento|conta fixa|contas fixas|contas a pagar|fatura\w*|cartao|cartoes|saldos?|financ\w*|dinheiro|reais|transferi\w*|transferencia|pix|boleto\w*|parcel\w*|lancamento\w*|orcamento|extrato|recebi|ganhei)\b|r\$\s?\d/;
@@ -137,10 +138,52 @@ const ok = (ferramenta: string, resumo: string, texto: string, fatos: Record<str
   ({ ferramenta, ok: true, resumo, fatos: { financas: true, ...fatos }, texto, ids });
 const erro = (ferramenta: string, msg: string): ResultadoFerramenta => ({ ...falha(ferramenta, msg), fatos: { financas: true } });
 
-const categoria = (v: unknown) => {
-  const s = typeof v === 'string' ? v.trim().slice(0, 40) : '';
-  return s ? s[0]!.toUpperCase() + s.slice(1) : null;
-};
+/** Ortografia em português. Se o Groq falhar ou demorar mais de 4 s, aceita. */
+export async function verificarCategoria(nome: string): Promise<{ correta: boolean; sugestao: string }> {
+  const base = normalizarCategoria(nome);
+  if (!base) return { correta: false, sugestao: '' };
+  try {
+    const r = await Promise.race([
+      conversar('groq', [
+        {
+          role: 'system',
+          content: 'Você confere se uma categoria de gasto ou receita está escrita corretamente em português do Brasil. Marcas (iFood, Uber, Netflix, Nubank) e siglas (PIX) contam como corretas. Responda apenas JSON {"correta": true ou false, "sugestao": "forma correta"}.',
+        },
+        { role: 'user', content: base },
+      ], { temperatura: 0, json: true, maxTokens: 80 }),
+      new Promise<never>((_, rejeita) => setTimeout(() => rejeita(new Error('tempo')), 4000)),
+    ]);
+    if (!r.ok) return { correta: true, sugestao: base };
+    const j = JSON.parse(r.texto) as { correta?: boolean; sugestao?: string };
+    const sugestao = normalizarCategoria(String(j.sugestao ?? '')) || base;
+    return { correta: j.correta !== false, sugestao };
+  } catch {
+    return { correta: true, sugestao: base };
+  }
+}
+
+async function resolverCategoria(ctx: Ctx, v: unknown, kind: 'despesa' | 'receita'): Promise<{ nome: string | null; erro: string | null }> {
+  if (typeof v !== 'string' || !v.trim()) return { nome: null, erro: null };
+  const nome = normalizarCategoria(v);
+  if (!nome) return { nome: null, erro: 'A categoria precisa ter de 2 a 30 letras (pode usar espaço e hífen).' };
+  const { data, error } = await ctx.sb.from('fin_categories').select('id, name').eq('kind', kind).is('deleted_at', null);
+  if (error) {
+    console.warn('financas: categorias', error.message);
+    return { nome, erro: null };
+  }
+  const existe = (data ?? []).find((c: { name: string }) => c.name.toLocaleLowerCase('pt-BR') === nome.toLocaleLowerCase('pt-BR'));
+  if (existe) return { nome: existe.name, erro: null };
+  const checagem = await verificarCategoria(nome);
+  if (!checagem.correta) {
+    const s = checagem.sugestao && checagem.sugestao.toLocaleLowerCase('pt-BR') !== nome.toLocaleLowerCase('pt-BR')
+      ? ` Você quis dizer "${checagem.sugestao}"?` : '';
+    return { nome: null, erro: `"${v.trim()}" não parece certo.${s}` };
+  }
+  const final = normalizarCategoria(checagem.sugestao || nome) || nome;
+  const ins = await ctx.sb.from('fin_categories').insert({ name: final, kind, color: '#7fd8ff' });
+  if (ins.error) console.warn('financas: nova categoria', ins.error.message);
+  return { nome: final, erro: null };
+}
 
 // ---------- escrita ----------
 
@@ -237,6 +280,9 @@ VALOR = o valor como o dono falou, ex.: "45,90", "1.200", "mil e duzentos" -> "1
         const banco = acharBanco(nome);
         if (!banco) return erro('financas_salvar_conta_ou_cartao', ERRO_BANCO);
         m.bank_id = banco.id;
+      } else if (kindFinal === 'cartao') {
+        const bancoCartao = acharBanco(nome);
+        if (bancoCartao) m.bank_id = bancoCartao.id;
       }
       if (dia(a.fechamento)) m.closing_day = dia(a.fechamento);
       if (dia(a.vencimento)) m.due_day = dia(a.vencimento);
@@ -280,6 +326,8 @@ VALOR = o valor como o dono falou, ex.: "45,90", "1.200", "mil e duzentos" -> "1
       const n = Math.max(1, Math.min(Number(a.parcelas) || 1, 72));
       const cartao = conta?.kind === 'cartao' ? conta : null;
       const grupo = n > 1 ? crypto.randomUUID() : null;
+      const catLanc = await resolverCategoria(ctx, a.categoria, tipo);
+      if (catLanc.erro) return erro('financas_registrar_lancamento', catLanc.erro);
       const feitos: Lanc[] = [];
       for (const p of parcelar(valor, n, data)) {
         // Cartão: fica em aberto até pagar a fatura (vence com ela). Data futura ou "vou pagar": em aberto.
@@ -287,7 +335,7 @@ VALOR = o valor como o dono falou, ex.: "45,90", "1.200", "mil e duzentos" -> "1
         const vence = cartao ? faturaDaCompra(cartao, p.data).vencimento : emAberto ? p.data : null;
         const l = await inserir(ctx, {
           kind: tipo, amount_cents: p.valor, account_id: conta?.id ?? null, occurred_on: p.data,
-          category: categoria(a.categoria), description: descricao, paid: !emAberto, due_on: vence,
+          category: catLanc.nome, description: descricao, paid: !emAberto, due_on: vence,
           currency: moedaDe(a.moeda) ?? conta?.currency ?? 'BRL',
           installment_group: grupo, installment_no: n > 1 ? p.no : null, installment_total: n > 1 ? n : null,
         }, 'financas_registrar_lancamento');
@@ -340,7 +388,11 @@ VALOR = o valor como o dono falou, ex.: "45,90", "1.200", "mil e duzentos" -> "1
         if (valor) m.amount_cents = valor;
         if (diaOk) m.day_of_month = dia;
         if (conta) m.account_id = conta.id;
-        if (a.categoria) m.category = categoria(a.categoria);
+        if (a.categoria) {
+          const catF = await resolverCategoria(ctx, a.categoria, a.tipo === 'receita' ? 'receita' : 'despesa');
+          if (catF.erro) return erro('financas_registrar_fixa', catF.erro);
+          if (catF.nome) m.category = catF.nome;
+        }
         if (typeof a.ate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(a.ate)) m.until = a.ate;
         const fim = fimDaFixa(a, ctx.hoje);
         if (fim.ends_on) { m.ends_on = fim.ends_on; m.total_installments = fim.total_installments; }
@@ -354,9 +406,15 @@ VALOR = o valor como o dono falou, ex.: "45,90", "1.200", "mil e duzentos" -> "1
       }
       if (!valor) return erro('financas_registrar_fixa', 'Qual é o valor da conta fixa?');
       if (!diaOk) return erro('financas_registrar_fixa', 'Em que dia do mês ela vence?');
+      let catNova = null;
+      if (a.categoria) {
+        const catF = await resolverCategoria(ctx, a.categoria, a.tipo === 'receita' ? 'receita' : 'despesa');
+        if (catF.erro) return erro('financas_registrar_fixa', catF.erro);
+        catNova = catF.nome;
+      }
       const { data, error } = await ctx.sb.from('fin_recurring').insert({
         description: descricao, kind: a.tipo === 'receita' ? 'receita' : 'despesa', amount_cents: valor, day_of_month: dia,
-        account_id: conta?.id ?? null, category: categoria(a.categoria) ?? 'Contas',
+        account_id: conta?.id ?? null, category: catNova ?? 'Contas',
         until: typeof a.ate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(a.ate) ? a.ate : null,
         currency: moedaDe(a.moeda) ?? 'BRL', ...fimDaFixa(a, ctx.hoje),
       }).select('*').single();
@@ -442,7 +500,11 @@ VALOR = o valor como o dono falou, ex.: "45,90", "1.200", "mil e duzentos" -> "1
       const v = a.valor !== undefined ? centavos(a.valor) : null;
       if (v) m.amount_cents = v;
       if (typeof a.descricao === 'string' && a.descricao.trim()) m.description = a.descricao.trim().slice(0, 200);
-      if (a.categoria) m.category = categoria(a.categoria);
+      if (a.categoria) {
+        const catC = await resolverCategoria(ctx, a.categoria, l.kind === 'receita' ? 'receita' : 'despesa');
+        if (catC.erro) return erro('financas_corrigir_lancamento', catC.erro);
+        if (catC.nome) m.category = catC.nome;
+      }
       if (a.conta) {
         const conta = acharConta(await contas(ctx.sb), a.conta);
         if (typeof conta === 'string') return erro('financas_corrigir_lancamento', conta);
