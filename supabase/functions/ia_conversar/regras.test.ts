@@ -427,7 +427,7 @@ test('e-mail: escolha por critério só aceita números da lista', () => {
 
 // ---------- finanças (Fase 4 · etapa 6) ----------
 import {
-  aVencer, cadaParcela, centavos, comparativo, dividaCartao, erroHumano, faturaDaCompra, faturaTotal, fraseDoMes, ocorrencias, parcelasAtivas, parcelar, periodoDaFatura, porCategoria, progressoFixa, reais, resumoMes, saldo, saldoTotal, serieMeses, somarMeses, normalizarCategoria, proximosVencimentos, statusCartao, totalDasParcelas, usoCartao, vencimentoFixa,
+  aVencer, cadaParcela, centavos, comparativo, dividaCartao, erroHumano, faturaDaCompra, faturaTotal, fraseDoMes, ocorrencias, parcelasAtivas, parcelar, periodoDaFatura, porCategoria, progressoFixa, reais, resumoMes, saldo, saldoConta, saldoTotal, serieMeses, somarMeses, normalizarCategoria, proximosVencimentos, statusCartao, totalDasParcelas, usoCartao, vencimentoFixa,
   type ContaFin, type FixaFin, type LancamentoFin,
 } from './financas_regras.ts';
 
@@ -694,6 +694,46 @@ test('finanças v4: ocorrências da conta fixa', () => {
   const terminada = { ...base, total_installments: null, ends_on: '2027-01-25' };
   assert.deepEqual(ocorrencias(terminada, '2026-12-01', '2027-05-31'), ['2026-12-25', '2027-01-25']);
   assert.equal(ocorrencias({ ...base, starts_on: '2026-12-25', day_of_month: 10, total_installments: null }, '2026-12-01', '2026-12-31').length, 0);
+});
+
+
+test('finanças v5: o saldo informado não conta o extrato de novo', () => {
+  const conta: ContaFin = {
+    id: 'c', name: 'PagBank', kind: 'conta', opening_balance_cents: 10000,
+    closing_day: null, due_day: null, balance_on: '2026-11-28',
+  };
+  const ls: LancamentoFin[] = [];
+  for (let i = 0; i < 10; i++) {
+    const diaR = String(i + 1).padStart(2, '0');
+    const diaD = String(i + 11).padStart(2, '0');
+    ls.push(L({ account_id: 'c', kind: 'receita', amount_cents: 30000, occurred_on: '2026-11-' + diaR }));
+    ls.push(L({ account_id: 'c', kind: 'despesa', amount_cents: 12000, occurred_on: '2026-11-' + diaD }));
+  }
+  assert.equal(ls.length, 20);
+  assert.equal(saldoConta(conta, ls, '2026-11-28'), 10000);
+  const mesmoDia = L({ account_id: 'c', amount_cents: 500, occurred_on: '2026-11-28' });
+  assert.equal(saldoConta(conta, [...ls, mesmoDia], '2026-11-28'), 10000);
+  const depois = L({ account_id: 'c', amount_cents: 1000, occurred_on: '2026-11-29' });
+  assert.equal(saldoConta(conta, [...ls, depois], '2026-11-29'), 9000);
+
+  const cartao: ContaFin = {
+    id: 'k', name: 'Visa', kind: 'cartao', opening_balance_cents: -30000,
+    closing_day: 1, due_day: 10, credit_limit_cents: 50000, balance_on: '2026-11-28',
+  };
+  const antes = L({ account_id: 'k', kind: 'receita', amount_cents: 800, occurred_on: '2026-11-01' });
+  assert.equal(dividaCartao(cartao, [antes]), 30000);
+  assert.equal(usoCartao(dividaCartao(cartao, [antes]), cartao.credit_limit_cents)!.disponivel_cents, 20000);
+  const credito = L({ account_id: 'k', kind: 'receita', amount_cents: 800, occurred_on: '2026-11-30' });
+  assert.equal(dividaCartao(cartao, [credito]), 29200);
+});
+
+import { htmlMiniCartao } from '../../../apps/desktop/src/cartaoVisual.ts';
+
+test('finanças v5: o mini cartão usa a cor salva', () => {
+  const html = htmlMiniCartao({ color: '#1c1c1e' });
+  assert.match(html, /#1c1c1e/);
+  assert.match(html, /fn-mini/);
+  assert.match(html, /border:1px solid/);
 });
 
 test('finanças v4: saldo total ignora cartão e a fatura ignora conta', () => {

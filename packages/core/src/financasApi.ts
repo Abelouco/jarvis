@@ -2,7 +2,7 @@
 // Toda escrita grava recibo em `undo_receipts`, então "desfaz" na conversa também alcança o que foi feito pela tela.
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
-  aVencer, faturaDaCompra, mesDe, parcelar, resumoMes, saldo, somarMeses,
+  aVencer, faturaDaCompra, mesDe, parcelar, resumoMes, saldoConta, somarMeses,
   type ContaFin, type FixaFin, type LancamentoFin,
 } from './financas';
 
@@ -14,7 +14,9 @@ export type Lancamento = LancamentoFin & {
 export type Fixa = FixaFin & { created_at: string };
 
 const CAMPOS_L = 'id, kind, amount_cents, account_id, to_account_id, occurred_on, paid, due_on, category, description, recurring_id, installment_group, installment_no, installment_total, currency';
-const CAMPOS_C = 'id, name, kind, opening_balance_cents, closing_day, due_day, credit_limit_cents, color, currency, brand, bank_id';
+const CAMPOS_C = 'id, name, kind, opening_balance_cents, closing_day, due_day, credit_limit_cents, color, currency, brand, bank_id, balance_on';
+const CAMPOS_C_SEM_DATA = CAMPOS_C.replace(', balance_on', '');
+const colunaNova = (msg: string) => /balance_on|schema cache|Could not find/i.test(msg);
 const CAMPOS_F = 'id, description, kind, amount_cents, day_of_month, active, until, account_id, category, created_at, ends_on, total_installments, currency, starts_on';
 
 export interface NovoLancamento {
@@ -82,9 +84,11 @@ export function criarFinancas(sb: SupabaseClient, hoje: () => string) {
 
   const api = {
     async contas(): Promise<ContaFin[]> {
-      const { data, error } = await sb.from('fin_accounts').select(CAMPOS_C).is('deleted_at', null).eq('archived', false).order('created_at');
+      const pedir = (campos: string) => sb.from('fin_accounts').select(campos).is('deleted_at', null).eq('archived', false).order('created_at');
+      let { data, error } = await pedir(CAMPOS_C);
+      if (error && colunaNova(error.message)) ({ data, error } = await pedir(CAMPOS_C_SEM_DATA));
       falhou(error);
-      return (data ?? []) as ContaFin[];
+      return (data ?? []) as unknown as ContaFin[];
     },
 
     async fixas(): Promise<Fixa[]> {
@@ -116,7 +120,7 @@ export function criarFinancas(sb: SupabaseClient, hoje: () => string) {
       const doMes = todos.filter((l) => mesDe(l.occurred_on) === mes);
       return {
         mes,
-        contas: contas.map((c) => ({ ...c, saldo: saldo(c, todos) })),
+        contas: contas.map((c) => ({ ...c, saldo: saldoConta(c, todos) })),
         resumo: resumoMes(doMes, mes),
         aVencer: aVencer(todos, fixas, de, fim),
         recentes: doMes.slice(0, 60),
@@ -183,6 +187,7 @@ export function criarFinancas(sb: SupabaseClient, hoje: () => string) {
       closing_day?: number | null; due_day?: number | null;
       credit_limit_cents?: number | null; color?: string | null;
       currency?: string | null; brand?: string | null; bank_id?: string | null;
+      balance_on?: string | null;
     }) {
       const cor = typeof c.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(c.color) ? c.color : null;
       const limite = c.kind === 'cartao' && c.credit_limit_cents != null && c.credit_limit_cents >= 0
@@ -197,10 +202,20 @@ export function criarFinancas(sb: SupabaseClient, hoje: () => string) {
       if (!c.id || c.currency) linha.currency = c.kind === 'cartao' ? 'BRL' : moedaFin(c.currency);
       if (!c.id || c.brand !== undefined) linha.brand = c.kind === 'cartao' ? (c.brand || null) : null;
       if (!c.id || c.bank_id !== undefined) linha.bank_id = c.kind === 'carteira' ? null : (c.bank_id || null);
-      if (c.id) return mudar('fin_accounts', c.id, linha, 'financas_salvar_conta_ou_cartao');
-      const { data, error } = await sb.from('fin_accounts').insert(linha).select(CAMPOS_C).single();
-      falhou(error);
-      await recibo('financas_salvar_conta_ou_cartao', 'fin_accounts', null, data as ContaFin);
+      if (c.balance_on && /^\d{4}-\d{2}-\d{2}$/.test(c.balance_on)) linha.balance_on = c.balance_on;
+      const gravar = async (row: Record<string, unknown>, campos: string) => {
+        if (c.id) return mudar('fin_accounts', c.id, row, 'financas_salvar_conta_ou_cartao');
+        const { data, error } = await sb.from('fin_accounts').insert(row).select(campos).single();
+        falhou(error);
+        await recibo('financas_salvar_conta_ou_cartao', 'fin_accounts', null, data as unknown as ContaFin);
+      };
+      try {
+        await gravar(linha, CAMPOS_C);
+      } catch (e) {
+        if (!linha.balance_on || !colunaNova(e instanceof Error ? e.message : String(e))) throw e;
+        const { balance_on: _ignorado, ...resto } = linha;
+        await gravar(resto, CAMPOS_C_SEM_DATA);
+      }
     },
 
     async apagarConta(id: string) {
@@ -233,11 +248,6 @@ export function criarFinancas(sb: SupabaseClient, hoje: () => string) {
       }
       falhou(error);
       return (data ?? []) as unknown as CategoriaFin[];
-    },
-
-    async salvarOrcamento(id: string, monthly_budget_cents: number | null) {
-      const teto = monthly_budget_cents && monthly_budget_cents > 0 ? Math.round(monthly_budget_cents) : null;
-      await mudar('fin_categories', id, { monthly_budget_cents: teto }, 'financas_definir_orcamento');
     },
 
     /** Primeira abertura: sem nenhuma categoria, grava as 7. Sem a tabela, devolve as 7 na memória. */

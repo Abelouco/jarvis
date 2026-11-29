@@ -8,6 +8,10 @@ export interface Banco {
   dominio: string;
   /** Cor da marca, para o círculo com a inicial quando o logo falha. */
   cor: string;
+  /** Duas letras no círculo, quando o arquivo não cabe em 36 px. */
+  sigla?: string;
+  /** O png não é legível em 36 px. A tela usa o círculo com a sigla. */
+  circulo?: boolean;
 }
 
 /** Mensagem quando o nome não está na lista. A conversa responde o mesmo texto. */
@@ -25,17 +29,17 @@ export const BANCOS: Banco[] = [
   { id: 'picpay', nome: 'PicPay', apelidos: ['picpay', 'pic pay'], dominio: 'picpay.com', cor: '#21C25E' },
   { id: 'mercado-pago', nome: 'Mercado Pago', apelidos: ['mp', 'mercadopago', 'mercado pago'], dominio: 'mercadopago.com.br', cor: '#00B1EA' },
   { id: 'recargapay', nome: 'RecargaPay', apelidos: ['recarga pay', 'recargapay'], dominio: 'recargapay.com.br', cor: '#6D28D9' },
-  { id: 'pagbank', nome: 'PagBank', apelidos: ['pagseguro', 'pag seguro', 'pagbank', 'pag bank'], dominio: 'pagbank.com.br', cor: '#1BB56A' },
+  { id: 'pagbank', nome: 'PagBank', apelidos: ['pagseguro', 'pag seguro', 'pagbank', 'pag bank'], dominio: 'pagbank.com.br', cor: '#1BB56A', sigla: 'PB' },
   { id: 'neon', nome: 'Neon', apelidos: ['banco neon'], dominio: 'neon.com.br', cor: '#00C2A8' },
   { id: 'next', nome: 'Next', apelidos: ['banco next'], dominio: 'next.me', cor: '#00A859' },
   { id: 'original', nome: 'Original', apelidos: ['banco original'], dominio: 'original.com.br', cor: '#00A651' },
   { id: 'btg', nome: 'BTG Pactual', apelidos: ['btg', 'btg pactual'], dominio: 'btgpactual.com', cor: '#001E62' },
-  { id: 'xp', nome: 'XP', apelidos: ['xp investimentos', 'xpi'], dominio: 'xpi.com.br', cor: '#111111' },
+  { id: 'xp', nome: 'XP', apelidos: ['xp investimentos', 'xpi'], dominio: 'xpi.com.br', cor: '#111111', sigla: 'XP', circulo: true },
   { id: 'sicoob', nome: 'Sicoob', apelidos: [], dominio: 'sicoob.com.br', cor: '#003641' },
   { id: 'sicredi', nome: 'Sicredi', apelidos: [], dominio: 'sicredi.com.br', cor: '#3FA110' },
   { id: 'banrisul', nome: 'Banrisul', apelidos: [], dominio: 'banrisul.com.br', cor: '#004B8D' },
-  { id: 'brb', nome: 'BRB', apelidos: ['banco de brasilia', 'banco de brasília'], dominio: 'brb.com.br', cor: '#003399' },
-  { id: 'safra', nome: 'Safra', apelidos: ['banco safra'], dominio: 'safra.com.br', cor: '#1A1A1A' },
+  { id: 'brb', nome: 'BRB', apelidos: ['banco de brasilia', 'banco de brasília'], dominio: 'brb.com.br', cor: '#003399', sigla: 'BR', circulo: true },
+  { id: 'safra', nome: 'Safra', apelidos: ['banco safra'], dominio: 'safra.com.br', cor: '#1A1A1A', sigla: 'SA', circulo: true },
   { id: 'will', nome: 'Will Bank', apelidos: ['will', 'will bank'], dominio: 'willbank.com.br', cor: '#FFD100' },
   { id: 'pan', nome: 'Banco Pan', apelidos: ['pan', 'banco pan'], dominio: 'bancopan.com.br', cor: '#00A9CE' },
   { id: 'agibank', nome: 'Agibank', apelidos: ['agi'], dominio: 'agibank.com.br', cor: '#FF6A00' },
@@ -91,9 +95,15 @@ export function tintaDaCor(hex: string): string {
 }
 
 /**
- * Logo do banco (favicon do domínio). Sem id, tenta o nome. O círculo com a inicial
- * entra quando a imagem falha ou vem pequena — quem desenha a tela troca a tag.
+ * Logo do banco. A tela prefere o svg, depois o png, e por último o círculo com a sigla.
  */
+function siglaDe(b: Banco): string {
+  if (b.sigla) return b.sigla;
+  const partes = b.nome.normalize('NFD').replace(/\p{M}/gu, '').split(/[^A-Za-z]+/).filter(Boolean);
+  if (partes.length >= 2) return (partes[0]!.charAt(0) + partes[1]!.charAt(0)).toLocaleUpperCase('pt-BR');
+  return (partes[0] ?? b.nome).slice(0, 2).toLocaleUpperCase('pt-BR');
+}
+
 export function logoBanco(bankId: string | null, nome: string, tamanho: number): string {
   const banco = (bankId ? BANCOS.find((b) => b.id === bankId) : null) ?? acharBanco(nome);
   const px = Math.max(16, Math.round(tamanho));
@@ -104,5 +114,7 @@ export function logoBanco(bankId: string | null, nome: string, tamanho: number):
     return `<span class="fn-inicial" style="width:${px}px;height:${px}px;background:${cor};color:${tinta}">${escHtml(inicial)}</span>`;
   }
   const caixa = px >= 32 ? ' fn-logo-caixa' : '';
-  return `<img class="fn-logo${caixa}" alt="" width="${px}" height="${px}" style="width:${px}px;height:${px}px" data-banco="${escHtml(banco.id)}" data-inicial="${escHtml(inicial)}" data-cor="${escHtml(cor)}" data-tinta="${escHtml(tinta)}" />`;
+  const sigla = siglaDe(banco);
+  const sem = banco.circulo ? ' data-sem-png="1"' : '';
+  return `<img class="fn-logo${caixa}" alt="" width="${px}" height="${px}" style="width:${px}px;height:${px}px" data-banco="${escHtml(banco.id)}" data-inicial="${escHtml(inicial)}" data-sigla="${escHtml(sigla)}" data-cor="${escHtml(cor)}" data-tinta="${escHtml(tinta)}"${sem} />`;
 }

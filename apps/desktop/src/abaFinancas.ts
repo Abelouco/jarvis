@@ -2,13 +2,14 @@
 // Tudo direto no Supabase por `jarvis.financas`; a conversa faz o mesmo ("gastei 45 no mercado").
 import {
   cadaParcela, comparativo, diaDaSemana, dividaCartao, erroHumano, fraseDoMes, hojeSP, mesDe, normalizarCategoria, parcelasAtivas,
-  porCategoria, progressoFixa, proximosVencimentos, serieMeses, somarDias, somarMeses, statusCartao, totalDasParcelas, usoCartao,
+  porCategoria, progressoFixa, proximosVencimentos, saldoConta, serieMeses, somarDias, somarMeses, statusCartao, usoCartao,
   type CategoriaFin, type ContaFin, type Fixa, type Lancamento, type PainelFinancas, type StatusCartao,
 } from '@jarvis/core';
 import { acharBanco, bancoCompativel, BANCOS, ERRO_BANCO, logoBanco, type Banco } from './bancos';
 import { campoData, campoDia } from './calendario';
-import { campoDinheiro, definirCents, formatarCentavos, lerCampo, nomeMoeda } from './campoDinheiro';
-import { barraOrcamento, barras, moeda, rosca, sparkline } from './graficos';
+import { campoDinheiro, formatarCentavos, lerCampo, nomeMoeda } from './campoDinheiro';
+import { barras, moeda, rosca, sparkline } from './graficos';
+import { gradienteDoCartao, htmlBolinhaCartao, htmlMiniCartao } from './cartaoVisual';
 import { jarvis } from './jarvis';
 import { abrirMenu, mostrarToast, teclaDoMenu } from './menuFlutuante';
 import { abrirModal, fecharModais } from './modal';
@@ -41,20 +42,18 @@ function urlBandeira(marca: string | null | undefined): string {
   return BANDEIRAS_URL[marca ?? ''] ?? '';
 }
 
-/** Gradiente do cartão a partir do hex guardado. */
-export function gradienteDoCartao(hex: string): string {
-  const cor = /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : '#1d4ed8';
-  return `linear-gradient(145deg, color-mix(in srgb, ${cor} 78%, white) 0%, ${cor} 48%, color-mix(in srgb, ${cor} 42%, black) 100%)`;
-}
-
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const MES_CURTO = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
 const MES_TITULO = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
 const SEMANA = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
+const SEMANA_NOME = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
 const mesCurto = (mes: string) => MES_CURTO[Number(mes.slice(5, 7)) - 1] ?? mes;
 const mesTitulo = (mes: string) => `${MES_TITULO[Number(mes.slice(5, 7)) - 1] ?? mes} ${mes.slice(0, 4)}`;
 const fimDoMes = (mes: string) => somarMeses(`${mes}-01`, 0, 31);
 
+function rotuloExtrato(d: string): string {
+  return `${d.slice(8, 10)}/${d.slice(5, 7)} · ${SEMANA_NOME[diaDaSemana(d)] ?? ''}`;
+}
 function rotuloDia(d: string): string {
   const hoje = hojeSP();
   if (d === hoje) return 'hoje';
@@ -94,28 +93,36 @@ function classeUso(pct: number | null): string {
   return 'fn-uso-ok';
 }
 
-const arquivosLogo = import.meta.glob('./assets/bancos/*.png', { eager: true, import: 'default', query: '?url' }) as Record<string, string>;
+const arquivosPng = import.meta.glob('./assets/bancos/*.png', { eager: true, import: 'default', query: '?url' }) as Record<string, string>;
+const arquivosSvg = import.meta.glob('./assets/bancos/*.svg', { eager: true, import: 'default', query: '?url' }) as Record<string, string>;
 
-function urlLogo(id: string): string | null {
-  const chave = Object.keys(arquivosLogo).find((k) => k.endsWith('/' + id + '.png'));
-  return chave ? arquivosLogo[chave] ?? null : null;
+function acharArquivo(mapa: Record<string, string>, id: string, ext: string): string | null {
+  const chave = Object.keys(mapa).find((k) => k.endsWith('/' + id + ext));
+  return chave ? mapa[chave] ?? null : null;
 }
 
 function aplicarLogos(raiz: ParentNode) {
   raiz.querySelectorAll<HTMLImageElement>('img.fn-logo[data-banco]').forEach((img) => {
-    const src = urlLogo(img.dataset.banco ?? '');
+    const id = img.dataset.banco ?? '';
+    const svg = acharArquivo(arquivosSvg, id, '.svg');
+    const png = img.dataset.semPng === '1' ? null : acharArquivo(arquivosPng, id, '.png');
+    const src = svg ?? png;
     if (!src) {
       const bola = document.createElement('span');
-      bola.className = 'fn-inicial';
-      bola.textContent = img.dataset.inicial || '?';
-      bola.style.width = img.style.width || img.width + 'px';
-      bola.style.height = img.style.height || img.height + 'px';
+      const px = Number.parseInt(img.style.width, 10) || img.width || 36;
+      bola.className = 'fn-inicial fn-sigla';
+      bola.textContent = img.dataset.sigla || img.dataset.inicial || '?';
+      bola.style.width = px + 'px';
+      bola.style.height = px + 'px';
       bola.style.background = img.dataset.cor || '#5c6b7a';
       bola.style.color = img.dataset.tinta || '#fff';
+      bola.style.fontSize = px >= 32 ? '14px' : '11px';
+      bola.style.fontWeight = '700';
       img.replaceWith(bola);
       return;
     }
     img.src = src;
+    if (svg) img.classList.add('fn-logo-svg');
   });
 }
 
@@ -167,7 +174,7 @@ export function htmlFinancas(): string {
   </div>
   <section class="fn-lancamentos">
     <header class="fn-tab-topo">
-      <h3>Lançamentos do mês</h3>
+      <h3>Extrato</h3>
       <input class="fn-busca" type="search" placeholder="Buscar" aria-label="Buscar lançamento" />
       <select class="fn-filtro-tipo" aria-label="Filtrar por tipo">
         <option value="">Todos</option><option value="despesa">Despesas</option>
@@ -213,20 +220,7 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
   const nomeConta = (id: string | null) => painel?.contas.find((c) => c.id === id)?.name ?? null;
   const todos = () => painel?.todos ?? lancs;
 
-  function movimentoDepois(conta: ContaFin, data: string): number {
-    let s = 0;
-    for (const l of lancs) {
-      if (l.occurred_on <= data) continue;
-      const vale = l.paid || conta.kind === 'cartao';
-      if (!vale) continue;
-      if (l.kind === 'transferencia') {
-        if (l.account_id === conta.id) s -= l.amount_cents;
-        if (l.to_account_id === conta.id) s += l.amount_cents;
-      } else if (l.account_id === conta.id) s += l.kind === 'receita' ? l.amount_cents : -l.amount_cents;
-    }
-    return s;
-  }
-  const saldoEm = (c: ContaPainel, data: string) => c.saldo - movimentoDepois(c, data);
+  const saldoEm = (c: ContaFin, data: string) => saldoConta(c, todos(), data);
   function somaNa(qual: 'saldo' | 'fatura', data: string): number {
     let t = 0;
     for (const c of painel?.contas ?? []) {
@@ -264,8 +258,10 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     const st = statusCartao(c, todos(), hojeSP());
     const uso = usoCartao(dividaCartao(c, todos()), limiteDe(c));
     const bandeira = urlBandeira(c.brand);
+    const cor = corValida(c.color);
+    const borda = cor.toLowerCase() === '#1c1c1e' ? 'border:1px solid rgba(255,255,255,.72);' : '';
     const disp = uso ? `<span class="fn-disp">Disponível <span class="fn-moeda">${formatarCentavos(uso.disponivel_cents, 'BRL')}</span></span>` : '';
-    return `<button type="button" class="fn-cc" data-conta="${c.id}" style="background:${gradienteDoCartao(corValida(c.color))}">
+    return `<button type="button" class="fn-cc" data-conta="${c.id}" style="background:${gradienteDoCartao(cor)};${borda}">
       <span class="fn-cc-topo">${logoConta(c, 28)}${CHIP}</span>
       <span class="fn-cc-nome">${esc(c.name)}</span>
       <span class="fn-cc-rot">fatura</span>
@@ -281,9 +277,8 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     const salvar = banco ? `<button type="button" class="fn-salvar-banco" data-id="${c.id}">Salvar banco</button>` : '';
     const rotulo = rotuloCartao(c);
     return `<div class="fn-cartao-linha${solto ? ' fn-cartao-solto' : ''}">
-      ${solto ? logoConta(c, 36) : ''}
+      ${htmlMiniCartao(c, urlBandeira(c.brand))}
       <button type="button" class="fn-cartao-corpo" data-conta="${c.id}">
-        ${htmlBandeira(c.brand)}
         <span class="fn-cartao-txt"><strong>${esc(rotulo)}</strong><small class="fn-st fn-st-${st.situacao}">${esc(textoStatus(st))}</small>${htmlBarra(st.uso_pct)}</span>
         <strong class="fn-moeda">${formatarCentavos(st.fatura_cents, 'BRL')}</strong>
       </button>
@@ -323,8 +318,8 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     const btn = $<HTMLButtonElement>('.fn-filtro-conta');
     const menu = $<HTMLElement>('.fn-filtro-menu');
     const atual = contas.find((c) => c.id === filtroConta);
-    btn.innerHTML = atual ? `${logoConta(atual, 18)}<span>${esc(atual.name)}</span>` : '<span>Todas as contas</span>';
-    const liFiltro = (c: ContaFin) => `<li class="mf-opcao" role="option" data-id="${c.id}">${logoConta(c, 22)}<span>${esc(c.name)}</span></li>`;
+    btn.innerHTML = atual ? `${(atual.kind === 'cartao' ? htmlBolinhaCartao(atual) : logoConta(atual, 18))}<span>${esc(atual.name)}</span>` : '<span>Todas as contas</span>';
+    const liFiltro = (c: ContaFin) => `<li class="mf-opcao" role="option" data-id="${c.id}">${(c.kind === 'cartao' ? htmlBolinhaCartao(c) : logoConta(c, 22))}<span>${esc(c.name)}</span></li>`;
     const normais = contas.filter((c) => c.kind !== 'cartao');
     const cartoes = contas.filter((c) => c.kind === 'cartao');
     menu.innerHTML = `<li class="mf-opcao" role="option" data-id=""><span>Todas as contas</span></li>`
@@ -342,7 +337,6 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
       return;
     }
     const q = busca.trim().toLocaleLowerCase('pt-BR');
-    const cores = new Map(porCategoria(lancs, mes).map((c, i) => [c.categoria, (i % 7) + 1]));
     const filtrados = doMes.filter((l) => {
       if (tipoFiltro && l.kind !== tipoFiltro) return false;
       if (filtroConta && l.account_id !== filtroConta && l.to_account_id !== filtroConta) return false;
@@ -367,7 +361,6 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
         else if (l.kind === 'despesa') liquido -= l.amount_cents;
       }
       const linhas = itens.map((l) => {
-        const cat = l.category?.trim() || (l.kind === 'receita' ? 'Receita' : l.kind === 'transferencia' ? 'Transf.' : 'Outros');
         const conta = painel?.contas.find((c) => c.id === l.account_id);
         const onde = l.kind === 'transferencia' ? `${nomeConta(l.account_id) ?? '?'} → ${nomeConta(l.to_account_id) ?? '?'}` : (nomeConta(l.account_id) ?? 'Sem conta');
         const parcela = l.installment_total ? ` <small>${l.installment_no}/${l.installment_total}</small>` : '';
@@ -375,14 +368,12 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
         const aberto = !l.paid && l.kind !== 'transferencia';
         const agendado = aberto && conta?.kind !== 'cartao' && l.occurred_on > hojeSP();
         return `<div class="fn-linha fn-${l.kind}${aberto ? ' fn-aberto' : ''}" data-id="${l.id}">
-          <span class="fn-icone fn-c${cores.get(l.category?.trim() || 'Outros') ?? 7}" aria-hidden="true">${esc(cat.charAt(0).toLocaleUpperCase('pt-BR') || '?')}</span>
           <div class="fn-desc"><strong>${esc(l.description)}${parcela}${agendado ? ' <small>agendado</small>' : ''}</strong><span class="fn-onde">${conta ? logoConta(conta, 16) : ''}${esc(onde)}</span></div>
           <span class="fn-valor fn-moeda">${sinal}${formatarCentavos(l.amount_cents, l.currency ?? 'BRL')}</span>
-          <button type="button" class="fn-check" title="${aberto ? 'Marcar como pago' : 'Voltar para a pagar'}" ${l.kind === 'transferencia' ? 'disabled' : ''}>${aberto ? '' : '✓'}</button>
           <button type="button" class="fn-x" title="Apagar">×</button>
         </div>`;
       }).join('');
-      return `<div class="fn-grupo"><div class="fn-dia"><span>${esc(rotuloDia(dia))}</span><strong class="fn-moeda ${liquido < 0 ? 'fn-desce' : 'fn-sobe'}">${moeda(liquido)}</strong></div>${linhas}</div>`;
+      return `<div class="fn-grupo"><div class="fn-dia"><span>${esc(rotuloExtrato(dia))}</span><strong class="fn-moeda ${liquido < 0 ? 'fn-desce' : 'fn-sobe'}">${moeda(liquido)}</strong></div>${linhas}</div>`;
     }).join('');
     aplicarLogos(box);
   }
@@ -398,6 +389,13 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     const mesAnt = anterior?.mes ?? mesDe(somarMeses(`${mes}-01`, -1));
     const ref = dataDoMes(mes);
     const refAnt = dataDoMes(mesAnt);
+    const temLimite = p.contas.some((c) => c.kind === 'cartao' && (c.currency ?? 'BRL') === 'BRL' && limiteDe(c));
+    const dispCartoes = p.contas.reduce((s, c) => {
+      if (c.kind !== 'cartao' || (c.currency ?? 'BRL') !== 'BRL') return s;
+      const uso = usoCartao(dividaCartao(c, p.todos ?? []), limiteDe(c));
+      return uso ? s + uso.disponivel_cents : s;
+    }, 0);
+    const linhaLimite = temLimite ? `<small class="fn-limite-disp">Limite disponível nos cartões: ${formatarCentavos(dispCartoes, 'BRL')}</small>` : '';
     const saldo = somaNa('saldo', ref);
     const saldoAnt = somaNa('saldo', refAnt);
     const faturas = p.contas.reduce((s, c) => c.kind === 'cartao' && (c.currency ?? 'BRL') === 'BRL' ? s + dividaCartao(c, p.todos ?? []) : s, 0);
@@ -417,7 +415,7 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     const num = (cls: string, titulo: string, valor: number, extra: string, delta: string, linha: number[]) =>
       `<div class="fn-num ${cls}"><span>${titulo}</span><strong class="fn-moeda">${formatarCentavos(valor, 'BRL')}</strong>${extra}${delta}${sparkline(linha)}</div>`;
     $<HTMLElement>('.fn-nums').innerHTML = [
-      num('fn-num-saldo', 'Saldo total', saldo, linhasFora('saldo'), htmlDelta(saldo, saldoAnt, mesAnt, false), pontos('saldo')),
+      num('fn-num-saldo', 'Saldo em contas', saldo, linhasFora('saldo') + linhaLimite, htmlDelta(saldo, saldoAnt, mesAnt, false), pontos('saldo')),
       num('fn-num-rec', 'Receitas do mês', atual?.receitas ?? 0, '', htmlDelta(atual?.receitas ?? 0, anterior?.receitas ?? 0, mesAnt, false), pontos('receitas')),
       num('fn-num-desp', 'Despesas do mês', atual?.despesas ?? 0, '', htmlDelta(atual?.despesas ?? 0, anterior?.despesas ?? 0, mesAnt, true), pontos('despesas')),
       num('fn-num-fat', 'Faturas abertas', faturas, linhasFora('divida'), htmlDelta(faturas, faturasAnt, mesAnt, false), pontos('fatura')),
@@ -426,11 +424,7 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     const total = fatias.reduce((s, f) => s + f.cents, 0);
     $<HTMLElement>('.fn-frase').textContent = fraseDoMes(atual?.despesas ?? 0, anterior?.despesas ?? 0, mes, fatias[0]?.categoria ?? null);
     const legenda = fatias.map((f, i) => {
-      const cat = categorias.find((c) => c.kind === 'despesa' && c.name === f.categoria);
-      const teto = cat?.monthly_budget_cents ?? 0;
-      const barra = teto > 0 ? barraOrcamento(f.cents, teto) : '';
-      const btn = cat?.id ? `<button type="button" class="fn-orc-btn" data-orc="${cat.id}" data-nome="${esc(f.categoria)}" data-teto="${teto}">orçamento</button>` : '';
-      return `<li data-fatia="${i}"><span class="fn-leg-nome"><i class="fn-ponto fn-c${(i % 7) + 1}"></i><span>${esc(f.categoria)}</span><b class="fn-moeda">${moeda(f.cents)} · ${f.pct}%</b></span>${barra}${btn}</li>`;
+      return `<li data-fatia="${i}"><span class="fn-leg-nome"><i class="fn-ponto fn-c${(i % 7) + 1}"></i><span>${esc(f.categoria)}</span></span><b class="fn-leg-valor fn-moeda">${moeda(f.cents)} · ${f.pct}%</b></li>`;
     }).join('');
     $<HTMLElement>('.fn-graf-rosca').innerHTML = `<div class="fn-rosca">${rosca(fatias.map((f) => ({ valor: f.cents })), total)}
       ${fatias.length ? `<ul class="fn-legenda">${legenda}</ul>` : '<p class="fn-vazio">Sem despesas no mês.</p>'}</div>`;
@@ -578,6 +572,18 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     const limite = campoDinheiro('limite', editando?.credit_limit_cents ?? 0, 'BRL', { travada: true });
     const faturaIni = editando?.kind === 'cartao' ? Math.max(0, -(editando.opening_balance_cents || 0)) : 0;
     const fatura = campoDinheiro('fatura', faturaIni, 'BRL', { travada: true });
+    const dataInicial = editando?.balance_on && /^\d{4}-\d{2}-\d{2}$/.test(editando.balance_on) ? editando.balance_on : hojeSP();
+    const dataSaldo = campoData('Data do saldo', dataInicial);
+    let dataTocada = false;
+    dataSaldo.addEventListener('change', () => { dataTocada = true; });
+    const linhaData = document.createElement('div');
+    linhaData.className = 'fn-saldo-em';
+    const emSaldo = document.createElement('span');
+    emSaldo.textContent = 'em';
+    linhaData.append(emSaldo, dataSaldo);
+    const aoMexerValor = () => { if (!dataTocada) dataSaldo.definir(hojeSP()); };
+    saldo.addEventListener('input', aoMexerValor);
+    fatura.addEventListener('input', aoMexerValor);
     const bandeira = document.createElement('select');
     bandeira.innerHTML = '<option value="">Escolha a bandeira</option>' + BANDEIRAS_NOME.map((b) => `<option value="${b.id}">${b.nome}</option>`).join('');
     bandeira.value = editando?.brand ?? '';
@@ -619,6 +625,7 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
       const b = document.createElement('button');
       b.type = 'button'; b.className = 'fn-amostra'; b.title = amostra.nome;
       b.style.background = gradienteDoCartao(amostra.hex);
+      if (amostra.hex === '#1c1c1e') b.style.boxShadow = 'inset 0 0 0 1px rgba(255,255,255,.72)';
       b.addEventListener('click', () => { cor = amostra.hex; revisar(); });
       paleta.append(b);
     }
@@ -627,6 +634,8 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     const revisar = () => {
       const mostra = new Set(tipo === 'conta' ? ['banco', 'saldo'] : tipo === 'carteira' ? ['nome', 'saldo'] : ['banco', 'apelido', 'bandeira', 'limite', 'fatura', 'dias', 'cor']);
       for (const box of blocos) box.hidden = !mostra.has(box.dataset.qual ?? '');
+      const ancora = blocos.find((b) => b.dataset.qual === (tipo === 'cartao' ? 'fatura' : 'saldo'));
+      ancora?.append(linhaData);
       tipos.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', (b as HTMLButtonElement).dataset.kind === tipo ? 'true' : 'false'));
       paleta.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', (b as HTMLButtonElement).title && CORES_CARTAO.find((c) => c.nome === (b as HTMLButtonElement).title)?.hex === cor ? 'true' : 'false'));
       const textoBanco = busca.el.querySelector('input')?.value.trim() ?? '';
@@ -644,7 +653,7 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     bandeira.addEventListener('change', () => { bandeira.dataset.tocou = '1'; revisar(); });
     form.addEventListener('input', revisar);
     revisar();
-    const foto = () => JSON.stringify({ tipo, banco: busca.banco()?.id ?? '', nome: nome.value, apelido: apelido.value, saldo: lerCampo(saldo).cents, moeda: lerCampo(saldo).moeda, limite: lerCampo(limite).cents, fatura: lerCampo(fatura).cents, bandeira: bandeira.value, fecha: fecha.valor(), vence: vence.valor(), cor });
+    const foto = () => JSON.stringify({ tipo, banco: busca.banco()?.id ?? '', nome: nome.value, apelido: apelido.value, saldo: lerCampo(saldo).cents, moeda: lerCampo(saldo).moeda, limite: lerCampo(limite).cents, fatura: lerCampo(fatura).cents, bandeira: bandeira.value, fecha: fecha.valor(), vence: vence.valor(), cor, data: dataSaldo.valor() });
     const inicial = foto();
     const modal = abrirModal({
       titulo: editando ? 'Editar' : 'Conta ou cartão',
@@ -670,6 +679,7 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
           await jarvis.financas.salvarConta({
             id: editando?.id, name: nomeFinal, kind: tipo,
             opening_balance_cents: tipo === 'cartao' ? -lerCampo(fatura).cents : lerCampo(saldo).cents,
+            balance_on: dataSaldo.valor(),
             closing_day: tipo === 'cartao' ? fecha.valor() : null,
             due_day: tipo === 'cartao' ? vence.valor() : null,
             credit_limit_cents: tipo === 'cartao' && lerCampo(limite).cents > 0 ? lerCampo(limite).cents : null,
@@ -719,15 +729,12 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     const contaBox = document.createElement('div'); contaBox.className = 'fn-conta-escolha'; contaBox.append(contaBtn, contaMenu);
     const dataCampo = campoData('Data', hojeSP());
     let nParcelas = 1;
-    let sincParc = false;
     const parcBtn = document.createElement('button');
     parcBtn.type = 'button';
     parcBtn.className = 'fn-data-btn';
     const parcMenu = document.createElement('ul');
     parcMenu.className = 'mf-menu';
     parcMenu.hidden = true;
-    const cada = campoDinheiro('parcela', 0, 'BRL', { travada: true });
-    cada.hidden = true;
     const rotuloParc = () => {
       const total = lerCampo(valor).cents;
       const moedaParc = lerCampo(valor).moeda;
@@ -753,32 +760,22 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
       const n = Number((e.target as HTMLElement).closest<HTMLElement>('[data-n]')?.dataset.n);
       if (!n) return;
       nParcelas = n;
-      sincParc = true;
-      if (n >= 2) definirCents(cada, cadaParcela(lerCampo(valor).cents, n));
-      sincParc = false;
       rotuloParc();
       fecharParc();
       revisar();
     });
-    cada.addEventListener('input', () => {
-      if (sincParc || nParcelas < 2) return;
-      sincParc = true;
-      definirCents(valor, totalDasParcelas(lerCampo(cada).cents, nParcelas));
-      sincParc = false;
-      rotuloParc();
-    });
     const botao = document.createElement('button'); botao.className = 'fn-adicionar';
     const avisoLanc = document.createElement('p'); avisoLanc.className = 'fn-campo-erro'; avisoLanc.hidden = true;
-    form.append(pills, valor, descricao, catWrap, contaBox, dataCampo, parcBtn, cada, avisoLanc, botao);
+    form.append(pills, valor, descricao, catWrap, contaBox, dataCampo, parcBtn, avisoLanc, botao);
     const contaEscolhida = () => painel?.contas.find((c) => c.id === contaId) ?? null;
     const pintarConta = () => {
       const c = contaEscolhida();
-      contaBtn.innerHTML = c ? `${logoConta(c, 22)}<span>${esc(c.name)}</span>` : '<span>Sem conta</span>';
+      contaBtn.innerHTML = c ? `${(c.kind === 'cartao' ? htmlBolinhaCartao(c) : logoConta(c, 22))}<span>${esc(c.name)}</span>` : '<span>Sem conta</span>';
       aplicarLogos(contaBtn);
       const todas = painel?.contas ?? [];
       const normais = todas.filter((c2) => c2.kind !== 'cartao');
       const cartoes = todas.filter((c2) => c2.kind === 'cartao');
-      const li = (c2: ContaFin) => `<li class="mf-opcao" role="option" data-id="${c2.id}">${logoConta(c2, 22)}<span>${esc(c2.name)}</span></li>`;
+      const li = (c2: ContaFin) => `<li class="mf-opcao" role="option" data-id="${c2.id}">${(c2.kind === 'cartao' ? htmlBolinhaCartao(c2) : logoConta(c2, 22))}<span>${esc(c2.name)}</span></li>`;
       contaMenu.innerHTML = '<li class="mf-opcao" role="option" data-id=""><span>Sem conta</span></li>'
         + (normais.length ? '<li class="mf-grupo">Contas</li>' + normais.map(li).join('') : '')
         + (cartoes.length ? '<li class="mf-grupo">Cartões de crédito</li>' + cartoes.map(li).join('') : '');
@@ -854,7 +851,6 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
       const mostraParc = kind === 'despesa' && conta?.kind === 'cartao';
       parcBtn.hidden = !mostraParc;
       if (!mostraParc) nParcelas = 1;
-      cada.hidden = !(mostraParc && nParcelas >= 2);
       rotuloParc();
       botao.textContent = kind === 'receita' ? 'Lançar receita' : 'Lançar despesa';
       const cat = catInput.value.trim();
@@ -862,12 +858,6 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
       botao.disabled = lerCampo(valor).cents <= 0 || !descricao.value.trim() || !catOk;
     };
     valor.addEventListener('input', () => {
-      if (sincParc) return;
-      if (nParcelas >= 2) {
-        sincParc = true;
-        definirCents(cada, cadaParcela(lerCampo(valor).cents, nParcelas));
-        sincParc = false;
-      }
       rotuloParc();
       revisar();
     });
@@ -955,15 +945,12 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     if (alvo.closest('[data-vazio="conta"]')) { abrirFormaConta(null); return; }
     if (alvo.closest('[data-vazio="lancar"]')) { abrirLancamento(); return; }
     if (alvo.closest('[data-vazio="fixa"]')) { abrirFixa(); return; }
-    const orc = alvo.closest<HTMLElement>('[data-orc]');
-    if (orc?.dataset.orc) { abrirOrcamento(orc.dataset.orc, orc.dataset.nome ?? 'categoria', Number(orc.dataset.teto || 0)); return; }
     if (alvo.closest('.fn-ccs')) { cliqueConta(e); return; }
     const item = alvo.closest<HTMLElement>('.fn-linha');
     if (item) {
       const l = lancs.find((x) => x.id === item.dataset.id);
       if (!l) return;
-      if (alvo.closest('.fn-check')) void tentar(() => jarvis.financas.marcarPago(l.id, !l.paid));
-      else if (alvo.closest('.fn-x')) {
+      if (alvo.closest('.fn-x')) {
         void (async () => {
           const id = await jarvis.financas.apagarLancamento(l.id);
           op.pulsar();
@@ -1130,35 +1117,6 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
         }
       })();
     });
-  }
-
-  function abrirOrcamento(id: string, nome: string, atual: number) {
-    const form = document.createElement('form');
-    form.className = 'fn-form-conta';
-    const valor = campoDinheiro('orçamento', atual, 'BRL', { travada: true });
-    const aviso = document.createElement('p'); aviso.className = 'fn-campo-erro'; aviso.hidden = true;
-    const salvar = document.createElement('button'); salvar.className = 'fn-salvar'; salvar.textContent = 'Salvar';
-    const tirar = document.createElement('button');
-    tirar.type = 'button'; tirar.className = 'fn-apagar'; tirar.textContent = 'Tirar orçamento'; tirar.hidden = atual <= 0;
-    form.append(valor, aviso, salvar, tirar);
-    const modal = abrirModal({ titulo: 'Orçamento de ' + nome, corpo: form });
-    const gravar = (cents: number | null) => {
-      salvar.disabled = true; tirar.disabled = true; salvar.textContent = 'Salvando…';
-      void (async () => {
-        try {
-          await jarvis.financas.salvarOrcamento(id, cents);
-          modal.fechar();
-          mostrarToast('Orçamento salvo');
-          op.pulsar();
-          recarregar();
-        } catch (err) {
-          aviso.textContent = erroHumano(err); aviso.hidden = false;
-          salvar.disabled = false; tirar.disabled = false; salvar.textContent = 'Salvar';
-        }
-      })();
-    };
-    form.addEventListener('submit', (e) => { e.preventDefault(); gravar(lerCampo(valor).cents || null); });
-    tirar.addEventListener('click', () => gravar(null));
   }
 
   $<HTMLButtonElement>('.fn-nova-fixa').onclick = () => abrirFixa();

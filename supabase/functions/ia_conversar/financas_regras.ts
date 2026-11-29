@@ -19,6 +19,11 @@ export interface ContaFin {
   brand?: string | null;
   /** Id da lista de bancos, ou nulo para carteira e cartão. */
   bank_id?: string | null;
+  /**
+   * Dia em que o saldo (ou a fatura em aberto) foi informado, AAAA-MM-DD.
+   * Lançamento com occurred_on até esse dia já está dentro do valor e não entra de novo.
+   */
+  balance_on?: string | null;
 }
 
 export interface LancamentoFin {
@@ -183,16 +188,45 @@ export function parcelar(totalCentavos: number, n: number, primeira: string): { 
   return Array.from({ length: q }, (_, i) => ({ no: i + 1, valor: base + (i === 0 ? resto : 0), data: somarMeses(primeira, i, dia) }));
 }
 
+/** Lançamento posterior ao dia do saldo informado, e até a data pedida. Sem balance_on, entra tudo até a data. */
+function depoisDoCorte(conta: Pick<ContaFin, 'balance_on'>, occurred_on: string, ate?: string): boolean {
+  if (ate && occurred_on > ate) return false;
+  if (conta.balance_on && occurred_on <= conta.balance_on) return false;
+  return true;
+}
+
 /**
- * Saldo de uma conta. Na conta e na carteira só conta o que foi pago; no cartão toda compra pesa
- * (o saldo negativo é o que se deve) e o pagamento da fatura entra como transferência.
+ * Saldo de uma conta ou carteira em uma data. O valor digitado vale em `balance_on`:
+ * só entram lançamentos pagos com balance_on < occurred_on <= ate.
+ * Transferência também entra nessa janela (sai da conta de origem e entra na de destino).
+ * No cartão, toda compra pesa e o pagamento da fatura entra como transferência.
  */
+export function saldoConta(conta: ContaFin, lancs: LancamentoFin[], ate?: string): number {
+  let s = conta.opening_balance_cents;
+  for (const l of lancs) {
+    if (!depoisDoCorte(conta, l.occurred_on, ate)) continue;
+    const vale = l.paid || conta.kind === 'cartao';
+    if (l.kind === 'transferencia') {
+      if (l.account_id === conta.id && vale) s -= l.amount_cents;
+      if (l.to_account_id === conta.id && vale) s += l.amount_cents;
+    } else if (l.account_id === conta.id && vale) {
+      s += l.kind === 'receita' ? l.amount_cents : -l.amount_cents;
+    }
+  }
+  return s;
+}
+
+/** O mesmo que `saldoConta`. Os chamados antigos continuam por aqui. */
+export function saldo(conta: ContaFin, lancs: LancamentoFin[], ate?: string): number {
+  return saldoConta(conta, lancs, ate);
+}
+
 /** Soma o saldo das contas e carteiras. Cartão não entra. */
 export function saldoTotal(contas: ContaFin[], lancs: LancamentoFin[], ate?: string): number {
   let t = 0;
   for (const c of contas) {
     if (c.kind === 'cartao') continue;
-    t += saldo(c, lancs, ate);
+    t += saldoConta(c, lancs, ate);
   }
   return t;
 }
@@ -205,21 +239,6 @@ export function faturaTotal(contas: ContaFin[], lancs: LancamentoFin[]): number 
     t += dividaCartao(c, lancs);
   }
   return t;
-}
-
-export function saldo(conta: ContaFin, lancs: LancamentoFin[], ate?: string): number {
-  let s = conta.opening_balance_cents;
-  for (const l of lancs) {
-    if (ate && l.occurred_on > ate) continue;
-    const vale = l.paid || conta.kind === 'cartao';
-    if (l.kind === 'transferencia') {
-      if (l.account_id === conta.id && vale) s -= l.amount_cents;
-      if (l.to_account_id === conta.id && vale) s += l.amount_cents;
-    } else if (l.account_id === conta.id && vale) {
-      s += l.kind === 'receita' ? l.amount_cents : -l.amount_cents;
-    }
-  }
-  return s;
 }
 
 /** Resumo de um mês: receitas, despesas (sem transferências), por categoria (maior primeiro). */
@@ -325,12 +344,13 @@ export function usoCartao(divida_cents: number, limite_cents: number | null | un
  * abate essa fatura só depois de cobrir as despesas que já foram marcadas como pagas,
  * para não descontar duas vezes a mesma compra.
  */
-export function faturaInicialRestante(conta: Pick<ContaFin, 'id' | 'kind' | 'opening_balance_cents'>, lancs: LancamentoFin[]): number {
+export function faturaInicialRestante(conta: Pick<ContaFin, 'id' | 'kind' | 'opening_balance_cents' | 'balance_on'>, lancs: LancamentoFin[]): number {
   if (conta.kind !== 'cartao') return 0;
   const inicial = Math.max(0, -Math.round(conta.opening_balance_cents || 0));
   let pagas = 0;
   let recebidas = 0;
   for (const l of lancs) {
+    if (!depoisDoCorte(conta, l.occurred_on)) continue;
     if (l.kind === 'despesa' && l.account_id === conta.id && l.paid) pagas += l.amount_cents;
     if (l.kind === 'transferencia' && l.to_account_id === conta.id && l.paid) recebidas += l.amount_cents;
   }
@@ -338,16 +358,21 @@ export function faturaInicialRestante(conta: Pick<ContaFin, 'id' | 'kind' | 'ope
 }
 
 /**
- * Dívida do cartão: a fatura em aberto informada na criação mais todas as despesas
- * ainda não pagas, de qualquer ciclo, inclusive as parcelas futuras já lançadas.
+ * Dívida do cartão: a fatura em aberto informada em `balance_on`, mais as despesas
+ * ainda não pagas depois dessa data (inclusive parcelas futuras). Receita no cartão
+ * (estorno ou crédito) depois dessa data reduz a dívida. Lançamento até `balance_on`
+ * já está dentro da fatura informada.
  */
-export function dividaCartao(conta: Pick<ContaFin, 'id' | 'kind' | 'opening_balance_cents'>, lancs: LancamentoFin[]): number {
+export function dividaCartao(conta: Pick<ContaFin, 'id' | 'kind' | 'opening_balance_cents' | 'balance_on'>, lancs: LancamentoFin[]): number {
   if (conta.kind !== 'cartao') return 0;
   let abertas = 0;
+  let creditos = 0;
   for (const l of lancs) {
-    if (l.kind === 'despesa' && l.account_id === conta.id && !l.paid) abertas += l.amount_cents;
+    if (l.account_id !== conta.id || !depoisDoCorte(conta, l.occurred_on)) continue;
+    if (l.kind === 'despesa' && !l.paid) abertas += l.amount_cents;
+    if (l.kind === 'receita') creditos += l.amount_cents;
   }
-  return abertas + faturaInicialRestante(conta, lancs);
+  return Math.max(0, abertas + faturaInicialRestante(conta, lancs) - creditos);
 }
 
 const diferencaMeses = (de: string, ate: string) => {
