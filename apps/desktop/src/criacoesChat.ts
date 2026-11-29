@@ -61,8 +61,32 @@ export async function salvarCriacao(id: string): Promise<string> {
   return caminho;
 }
 
-export function ligarCliquesCriacao(_raiz: HTMLElement) {
-  // Clique simples não faz nada: salvar é pelo botão direito.
+/** Clique na imagem: abre ampliada, no tamanho original (sem esticar além dele, para não perder qualidade). */
+export function ligarCliquesCriacao(raiz: HTMLElement) {
+  raiz.addEventListener('click', (e) => {
+    const img = (e.target as HTMLElement).closest<HTMLImageElement>('img.criacao-img');
+    if (!img) return;
+    const fundo = document.createElement('div');
+    fundo.className = 'criacao-ampliada';
+    fundo.innerHTML = `<img src="${esc(img.src)}" alt="${esc(img.alt)}" />`;
+    const fechar = () => { fundo.remove(); removeEventListener('keydown', tecla, true); };
+    const tecla = (ev: KeyboardEvent) => { if (ev.key === 'Escape') fechar(); };
+    fundo.addEventListener('click', fechar);
+    addEventListener('keydown', tecla, true);
+    document.body.appendChild(fundo);
+  });
+}
+
+/** Aviso verde acima do chat, some em 5 s. */
+export function avisarSalva() {
+  const ref = document.querySelector<HTMLElement>('#erro-chat');
+  if (!ref) return;
+  document.querySelector('.aviso-salva')?.remove();
+  const el = document.createElement('p');
+  el.className = 'aviso-salva';
+  el.textContent = String.raw`Imagem salva em D:\JARVIS\Criacoes\imagens` + '\\';
+  ref.before(el);
+  setTimeout(() => el.remove(), 5000);
 }
 
 export function limparCacheCriacoes() {

@@ -1302,7 +1302,15 @@ tr.md-destaque > td { background: rgba(var(--rgb-ciano-forte), 0.08); }
 /* ---------- criações (imagens geradas) ---------- */
 .criacoes { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0 4px; }
 .criacao { position: relative; border-radius: 10px; overflow: hidden; border: 1px solid var(--borda); background: rgba(var(--rgb-superficie), 0.5); }
-.criacao-img { display: block; max-width: 280px; max-height: 280px; cursor: pointer; }
+.criacao-img { display: block; width: 100%; height: auto; cursor: zoom-in; }
+.msg.com-criacao { width: 100%; max-width: 100%; }
+.msg.com-criacao .criacoes { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px; width: 100%; }
+.msg.com-criacao .criacao { width: 100%; }
+.msg.com-criacao .md-legenda { margin-top: 8px; font-size: 0.82em; color: var(--texto-2); }
+.criacao-ampliada { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.88); cursor: zoom-out; }
+/* Tamanho original no máximo: reduz para caber, nunca estica (não perde qualidade). */
+.criacao-ampliada img { max-width: 96vw; max-height: 94vh; width: auto; height: auto; object-fit: contain; image-rendering: auto; border-radius: 8px; box-shadow: 0 0 40px rgba(0, 0, 0, 0.6); }
+.aviso-salva { color: #3ddc84; font-size: 13px; margin: 0 0 4px; }
 .criacao-pasta { position: absolute; right: 6px; bottom: 6px; font-size: 11px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--borda); background: rgba(0,0,0,0.45); color: var(--texto); }
 .criacao.gerando { width: 160px; height: 120px; display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--texto-2); animation: pulso-criacao 1.2s ease-in-out infinite; }
 .criacao.gerando i { width: 10px; height: 10px; border-radius: 50%; background: #ff7eb6; box-shadow: 0 0 10px #ff7eb6; }

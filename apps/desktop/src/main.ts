@@ -707,7 +707,12 @@ function itemMensagem(m: Message, nova: boolean, ultima: boolean) {
   }
   // O botão fica fora da mensagem, logo abaixo dela.
   const criacoesHtml = htmlCriacoes(m.criacoes ?? []);
-  return `<div class="${classe}" data-r="assistant"><div class="md">${respostaHtml(m.content, ultima, m.sources ?? [], m.imagens ?? [])}</div>${criacoesHtml}${fontesHtml(m)}</div>`
+  const corpo = respostaHtml(m.content, ultima, m.sources ?? [], m.imagens ?? []);
+  // Imagem gerada: ela ocupa o card e o texto vem embaixo, menor.
+  const conteudo = criacoesHtml
+    ? `${criacoesHtml}<div class="md md-legenda">${corpo}</div>`
+    : `<div class="md">${corpo}</div>`;
+  return `<div class="${classe}${criacoesHtml ? ' com-criacao' : ''}" data-r="assistant">${conteudo}${fontesHtml(m)}</div>`
     + `<div class="msg-acoes${nova ? ' nova' : ''}${avaliacao.avaliada(m.id) ? ' avaliada' : ''}">${botaoCopiarResposta(m.content)}${avaliacao.html(m)}</div>`;
 }
 

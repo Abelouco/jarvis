@@ -1,7 +1,7 @@
 // Menu do clique direito no chat: destaca o trecho sob o mouse e oferece copiar
 // a seleção, o trecho, o código ou a resposta inteira.
 import { copiar } from './markdown';
-import { criacaoSob, salvarCriacao } from './criacoesChat';
+import { avisarSalva, criacaoSob, salvarCriacao } from './criacoesChat';
 
 interface Item {
   rotulo: string;
@@ -58,8 +58,8 @@ export function ligarMenuCopiar(chat: HTMLElement, respostaInteira: (msg: HTMLEl
         acao: async () => {
           const aviso = document.querySelector<HTMLElement>('#erro-chat');
           try {
-            const caminho = await salvarCriacao(idCriacao);
-            if (aviso) aviso.textContent = `Imagem salva em ${caminho}`;
+            await salvarCriacao(idCriacao);
+            avisarSalva();
           } catch (err) {
             if (aviso) aviso.textContent = `Não salvei a imagem: ${err instanceof Error ? err.message : String(err)}`;
           }
