@@ -1,5 +1,5 @@
 // Criação de imagens (Fase 4 · etapa 9): Cloudflare Workers AI (FLUX.1 schnell).
-// O base64 vai ao PC por pc_commands (salvar_criacao); não entra em messages.
+// A imagem fica no bucket privado `criacoes`; o PC só grava em D: quando o dono clica "Salvar imagem".
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { conversar } from './provedores.ts';
 import { normalizar } from './sensivel.ts';
@@ -61,7 +61,7 @@ export async function gerarFlux(
   const r = await fetchFn(url, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ prompt: promptEn, width: largura, height: altura, steps: 4 }),
+    body: JSON.stringify({ prompt: promptEn, steps: 4 }),
   });
   if (r.status === 429) return { cota: true, erro: 'acabou a cota de imagens de hoje; amanhã volta' };
   const j = await r.json().catch(() => ({})) as { result?: { image?: string }; errors?: { message?: string }[]; success?: boolean };
@@ -93,7 +93,7 @@ export async function criacaoImagem(
   for (let n = 0; n < quantidade; n++) {
     const { data: linha, error } = await ctx.sb.from('creations').insert({
       kind: 'imagem', prompt: pedido, prompt_en: promptEn, status: 'gerando', width: largura, height: altura,
-    }).select('id').single();
+    }).select('id, user_id').single();
     if (error || !linha) return erro('criacao_imagem', `Não consegui registrar a criação (${error?.message ?? 'sem id'}).`);
     const id = linha.id as string;
 
@@ -105,15 +105,15 @@ export async function criacaoImagem(
       return erro('criacao_imagem', gerado.erro ?? 'A geração falhou.');
     }
 
-    const nome = nomeArquivoCriacao(pedido, id, agora);
-    await ctx.sb.from('creations').update({ status: 'pronta' }).eq('id', id);
-    const { data: cmd, error: errCmd } = await ctx.sb.from('pc_commands').insert({
-      kind: 'salvar_criacao',
-      args: { id, base64: gerado.base64, nome },
-      status: 'pendente',
-    }).select('id').single();
-    if (errCmd) console.warn('criacao: pc_commands', errCmd.message);
-    await recibo(ctx.sb, 'criacao_imagem', null, { id, comando: cmd?.id ?? null, nome }, 'creations');
+    const caminho = `${linha.user_id as string}/${id}.jpg`;
+    const bytes = Uint8Array.from(atob(gerado.base64), (c) => c.charCodeAt(0));
+    const { error: errUp } = await ctx.sb.storage.from('criacoes').upload(caminho, bytes, { contentType: 'image/jpeg' });
+    if (errUp) {
+      await ctx.sb.from('creations').update({ status: 'erro', error: errUp.message }).eq('id', id);
+      return erro('criacao_imagem', `Gerei, mas não consegui guardar a imagem (${errUp.message}).`);
+    }
+    await ctx.sb.from('creations').update({ status: 'pronta', storage_path: caminho, width: 1024, height: 1024 }).eq('id', id);
+    await recibo(ctx.sb, 'criacao_imagem', null, { id }, 'creations');
     ids.push(id);
     frases.push(`imagem ${ids.length}`);
   }
@@ -122,8 +122,8 @@ export async function criacaoImagem(
     'criacao_imagem',
     `${ids.length} imagem(ns)`,
     ids.length === 1
-      ? `Pronto, Senhor. Gerei a imagem de **${pedido.slice(0, 80)}** e estou salvando no PC.`
-      : `Pronto, Senhor. Gerei ${ids.length} imagens de **${pedido.slice(0, 80)}** e estou salvando no PC.`,
+      ? `Pronto, Senhor. Gerei a imagem de **${pedido.slice(0, 80)}** `
+      : `Pronto, Senhor. Gerei ${ids.length} imagens de **${pedido.slice(0, 80)}** `,
     { criacoes: ids.map((id) => ({ id })), prompt_en: promptEn },
     ids,
   );
@@ -146,7 +146,7 @@ async function listar(ctx: Ctx, quantos = 8): Promise<ResultadoFerramenta> {
 
 registrar({
   ferramentas: `
-criacao_imagem {pedido: "o que desenhar", largura?: número (padrão 1024), altura?: número, quantidade?: 1..4}
+criacao_imagem {pedido: "o que desenhar", quantidade?: 1..4}
 criacao_listar {quantos?: número}`,
   regras: [
     '- IMAGEM NOVA: "gera/cria/faz uma imagem/desenho/wallpaper de…" -> criacao_imagem. Não diga que não consegue gerar imagens.',
@@ -165,13 +165,6 @@ criacao_listar {quantos?: número}`,
       const { data } = await ctx.sb.from('creations').select('id, prompt, local_path').eq('id', id).maybeSingle();
       if (!data) return null;
       await ctx.sb.from('creations').update({ deleted_at: new Date().toISOString() }).eq('id', id);
-      if (data.local_path) {
-        await ctx.sb.from('pc_commands').insert({
-          kind: 'apagar_criacao',
-          args: { id, caminho: data.local_path },
-          status: 'pendente',
-        });
-      }
       return data.prompt?.slice(0, 60) ?? 'criação';
     },
   },

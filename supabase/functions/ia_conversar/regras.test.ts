@@ -997,12 +997,14 @@ test('criação: nome do arquivo (acento, espaço, 5 palavras)', () => {
 });
 
 
-test('criação: fetch ok grava pronta + comando; 429 vira erro de cota', async () => {
+test('criação: fetch ok guarda no bucket sem salvar no PC; corpo sem width/height; 429 vira erro de cota', async () => {
   const { criacaoImagem } = await import('./criacao.ts');
   const updates: Record<string, unknown>[] = [];
   const commands: Record<string, unknown>[] = [];
   let creationStatus = 'gerando';
+  const uploads: string[] = [];
   const sb = {
+    storage: { from: () => ({ upload: async (caminho: string) => { uploads.push(caminho); return { error: null }; } }) },
     from(tabela: string) {
       if (tabela === 'undo_receipts') return { insert: async () => ({ error: null }) };
       if (tabela === 'creations') {
@@ -1011,7 +1013,7 @@ test('criação: fetch ok grava pronta + comando; 429 vira erro de cota', async 
             return {
               select() {
                 return {
-                  single: async () => ({ data: { id: '11111111-1111-1111-1111-111111111111' }, error: null }),
+                  single: async () => ({ data: { id: '11111111-1111-1111-1111-111111111111', user_id: 'dono' }, error: null }),
                 };
               },
             };
@@ -1036,16 +1038,19 @@ test('criação: fetch ok grava pronta + comando; 429 vira erro de cota', async 
   };
   const ctx = { sb: sb as never, hoje: '2026-11-29' };
 
-  const okFetch: typeof fetch = async () =>
-    new Response(JSON.stringify({ success: true, result: { image: 'aaa' } }), { status: 200 });
+  let corpo: Record<string, unknown> = {};
+  const okFetch: typeof fetch = async (_u, init) => {
+    corpo = JSON.parse(String(init?.body ?? '{}'));
+    return new Response(JSON.stringify({ success: true, result: { image: 'aaaa' } }), { status: 200 });
+  };
   const r1 = await criacaoImagem(ctx, { pedido: 'um gato' }, {
     fetch: okFetch, promptEn: 'a cat', account: 'acc', token: 'tok',
   });
   assert.equal(r1.ok, true);
   assert.equal(creationStatus, 'pronta');
-  assert.equal(commands.length, 1);
-  assert.equal(commands[0]!.kind, 'salvar_criacao');
-  assert.ok(!(commands[0]!.args as { base64: string }).base64.includes('log')); // sanity
+  assert.equal(commands.length, 0);
+  assert.deepEqual(uploads, ['dono/11111111-1111-1111-1111-111111111111.jpg']);
+  assert.equal('width' in corpo || 'height' in corpo, false);
   assert.ok(Array.isArray(r1.fatos.criacoes));
 
   updates.length = 0;

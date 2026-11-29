@@ -1169,6 +1169,16 @@ export function criarJarvis({ db, sessao, versaoApp }: OpcoesJarvis) {
       if (error) throw new Error(error.message);
       return (data ?? []) as { id: string; prompt: string; status: string; local_path: string | null; created_at: string }[];
     },
+    /** Bytes da imagem guardada no bucket privado `criacoes` (null se não houver). */
+    async baixar(id: string): Promise<Blob | null> {
+      const { data: linha, error } = await sb.from('creations').select('storage_path').eq('id', id).maybeSingle();
+      if (error) throw new Error(error.message);
+      const caminho = (linha as { storage_path?: string | null } | null)?.storage_path;
+      if (!caminho) return null;
+      const { data, error: erroBaixar } = await sb.storage.from('criacoes').download(caminho);
+      if (erroBaixar) throw new Error(erroBaixar.message);
+      return data;
+    },
     async marcarCaminho(id: string, localPath: string): Promise<void> {
       const { error } = await sb.from('creations').update({ local_path: localPath, status: 'pronta' }).eq('id', id);
       if (error) throw new Error(error.message);

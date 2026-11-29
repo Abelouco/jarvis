@@ -1,10 +1,13 @@
 // Menu do clique direito no chat: destaca o trecho sob o mouse e oferece copiar
 // a seleção, o trecho, o código ou a resposta inteira.
 import { copiar } from './markdown';
+import { criacaoSob, salvarCriacao } from './criacoesChat';
 
 interface Item {
   rotulo: string;
   texto: string;
+  /** Ação em vez de copiar (ex.: salvar imagem). */
+  acao?: () => Promise<void>;
 }
 
 let menu: HTMLDivElement | null = null;
@@ -47,6 +50,22 @@ export function ligarMenuCopiar(chat: HTMLElement, respostaInteira: (msg: HTMLEl
     fechar();
 
     const itens: Item[] = [];
+    const idCriacao = criacaoSob(alvo);
+    if (idCriacao) {
+      itens.push({
+        rotulo: 'Salvar imagem',
+        texto: '',
+        acao: async () => {
+          const aviso = document.querySelector<HTMLElement>('#erro-chat');
+          try {
+            const caminho = await salvarCriacao(idCriacao);
+            if (aviso) aviso.textContent = `Imagem salva em ${caminho}`;
+          } catch (err) {
+            if (aviso) aviso.textContent = `Não salvei a imagem: ${err instanceof Error ? err.message : String(err)}`;
+          }
+        },
+      });
+    }
     const selecao = getSelection()?.toString().trim();
     if (selecao) itens.push({ rotulo: 'Copiar seleção', texto: selecao });
 
@@ -96,7 +115,8 @@ export function ligarMenuCopiar(chat: HTMLElement, respostaInteira: (msg: HTMLEl
       const b = (ev.target as HTMLElement).closest<HTMLButtonElement>('button[data-i]');
       if (!b) return;
       const item = itens[Number(b.dataset.i)];
-      if (item) await copiar(item.texto);
+      if (item?.acao) await item.acao();
+      else if (item) await copiar(item.texto);
       const alvoDestaque = destacado;
       fechar();
       // Confirma visualmente o que foi copiado.

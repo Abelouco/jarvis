@@ -1,51 +1,72 @@
-// Desenho das imagens geradas no chat (Fase 4 · etapa 9).
-import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+// Imagens geradas no chat (Fase 4 · etapa 9). Ficam no bucket privado `criacoes`;
+// só vão para D:\JARVIS\Criacoes\imagens quando o dono clica com o botão direito em "Salvar imagem".
+import { invoke } from '@tauri-apps/api/core';
 import { jarvis } from './jarvis';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-const cache = new Map<string, { status: string; local_path: string | null; prompt: string }>();
+interface Criacao { status: string; local_path: string | null; prompt: string; url?: string; blob?: Blob }
+const cache = new Map<string, Criacao>();
 
 export async function aquecerCriacoes(ids: string[]) {
-  const faltam = ids.filter((id) => !cache.has(id));
+  const faltam = ids.filter((id) => !cache.get(id)?.url && cache.get(id)?.status !== 'erro');
   if (!faltam.length) return;
   const lista = await jarvis.criacoes.porIds(faltam).catch(() => []);
-  for (const c of lista) cache.set(c.id, c);
+  await Promise.all(lista.map(async (c) => {
+    const item: Criacao = { status: c.status, local_path: c.local_path, prompt: c.prompt };
+    if (c.status === 'pronta') {
+      const blob = await jarvis.criacoes.baixar(c.id).catch(() => null);
+      if (blob) { item.blob = blob; item.url = URL.createObjectURL(blob); }
+    }
+    cache.set(c.id, item);
+  }));
 }
 
 export function htmlCriacoes(ids: { id: string }[]): string {
   if (!ids.length) return '';
   return `<div class="criacoes">${ids.map(({ id }) => {
     const c = cache.get(id);
-    if (!c || c.status === 'gerando' || !c.local_path) {
-      return `<div class="criacao gerando" data-criacao="${esc(id)}"><i></i><span>Gerando…</span></div>`;
-    }
-    if (c.status === 'erro') {
-      return `<div class="criacao erro" data-criacao="${esc(id)}">Não gerou</div>`;
-    }
-    const src = convertFileSrc(c.local_path);
-    return `<div class="criacao" data-criacao="${esc(id)}" data-path="${esc(c.local_path)}">
-      <img class="criacao-img" src="${esc(src)}" alt="${esc(c.prompt)}" />
-      <button type="button" class="criacao-pasta" data-pasta="${esc(c.local_path)}" title="Abrir pasta">abrir pasta</button>
+    if (c?.status === 'erro') return `<div class="criacao erro" data-criacao="${esc(id)}">Não gerou</div>`;
+    if (!c?.url) return `<div class="criacao gerando" data-criacao="${esc(id)}"><i></i><span>Gerando…</span></div>`;
+    return `<div class="criacao" data-criacao="${esc(id)}">
+      <img class="criacao-img" src="${esc(c.url)}" alt="${esc(c.prompt)}" title="Botão direito: Salvar imagem" />
     </div>`;
   }).join('')}</div>`;
 }
 
-export function ligarCliquesCriacao(raiz: HTMLElement) {
-  raiz.addEventListener('click', (e) => {
-    const t = e.target as HTMLElement;
-    const pasta = t.closest<HTMLElement>('[data-pasta]')?.dataset.pasta;
-    if (pasta) {
-      void invoke('pc_abrir', { alvo: pasta.replace(/[^\\/]+$/, ''), tipo: 'caminho' });
-      return;
-    }
-    const img = t.closest('img.criacao-img');
-    const path = img?.closest<HTMLElement>('[data-path]')?.dataset.path;
-    if (path) void invoke('pc_abrir', { alvo: path, tipo: 'caminho' });
-  });
+/** Id da criação sob o elemento (para o menu do botão direito). */
+export function criacaoSob(el: HTMLElement): string | null {
+  const id = el.closest<HTMLElement>('.criacao[data-criacao]')?.dataset.criacao;
+  return id && cache.get(id)?.blob ? id : null;
+}
+
+function nomeArquivo(prompt: string, id: string): string {
+  const d = new Date();
+  const p2 = (n: number) => String(n).padStart(2, '0');
+  const palavras = prompt.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^a-z0-9 ]+/g, ' ').trim().split(/\s+/).filter(Boolean).slice(0, 5).join('-') || 'imagem';
+  return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}_${p2(d.getHours())}${p2(d.getMinutes())}_${palavras}_${id.slice(0, 5)}.jpg`;
+}
+
+/** Grava a imagem em D:\JARVIS\Criacoes\imagens e devolve o caminho. */
+export async function salvarCriacao(id: string): Promise<string> {
+  const c = cache.get(id);
+  if (!c?.blob) throw new Error('A imagem ainda não carregou.');
+  const bytes = new Uint8Array(await c.blob.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  const caminho = await invoke<string>('pc_salvar_criacao', { nome: nomeArquivo(c.prompt, id), base64: btoa(bin) });
+  c.local_path = caminho;
+  await jarvis.criacoes.marcarCaminho(id, caminho).catch(() => undefined);
+  return caminho;
+}
+
+export function ligarCliquesCriacao(_raiz: HTMLElement) {
+  // Clique simples não faz nada: salvar é pelo botão direito.
 }
 
 export function limparCacheCriacoes() {
+  for (const c of cache.values()) if (c.url) URL.revokeObjectURL(c.url);
   cache.clear();
 }
 

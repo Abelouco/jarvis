@@ -751,14 +751,6 @@ pub fn caminho_dentro_criacoes(caminho: &std::path::Path) -> Result<std::path::P
     Ok(canon)
 }
 
-fn mes_do_nome(nome: &str) -> String {
-    if nome.len() >= 7 && nome.as_bytes().get(4) == Some(&b'-') {
-        nome[..7].to_string()
-    } else {
-        "outros".into()
-    }
-}
-
 #[cfg(windows)]
 #[tauri::command]
 pub fn pc_salvar_criacao(nome: String, base64: String) -> Result<String, String> {
@@ -769,7 +761,7 @@ pub fn pc_salvar_criacao(nome: String, base64: String) -> Result<String, String>
     if !std::path::Path::new(r"D:\").exists() {
         return Err("disco D: não encontrado".into());
     }
-    let pasta = raiz_criacoes().join("imagens").join(mes_do_nome(nome));
+    let pasta = raiz_criacoes().join("imagens");
     std::fs::create_dir_all(&pasta).map_err(|e| format!("Não criei a pasta: {e}"))?;
     let destino = caminho_dentro_criacoes(&pasta.join(nome))?;
     let bytes = STANDARD.decode(base64.trim()).map_err(|_| "Base64 inválido.".to_string())?;
