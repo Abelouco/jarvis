@@ -71,8 +71,9 @@ export function bancoCompativel(nome: string): boolean {
   return BANCOS.some((b) => nomesDe(b).some((n) => n.startsWith(q)));
 }
 
-export function urlFavicon(dominio: string): string {
-  return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(dominio)}&sz=64`;
+/** Caminho do arquivo baixado uma vez. Quem desenha a tela completa com o endereço do app. */
+export function arquivoLogo(id: string): string {
+  return `bancos/${id}.png`;
 }
 
 function escHtml(s: string): string {
@@ -102,5 +103,6 @@ export function logoBanco(bankId: string | null, nome: string, tamanho: number):
   if (!banco) {
     return `<span class="fn-inicial" style="width:${px}px;height:${px}px;background:${cor};color:${tinta}">${escHtml(inicial)}</span>`;
   }
-  return `<img class="fn-logo" alt="" width="${px}" height="${px}" style="width:${px}px;height:${px}px" referrerpolicy="no-referrer" loading="lazy" data-dominio="${escHtml(banco.dominio)}" data-inicial="${escHtml(inicial)}" data-cor="${escHtml(cor)}" data-tinta="${escHtml(tinta)}" src="${urlFavicon(banco.dominio)}" />`;
+  const caixa = px >= 32 ? ' fn-logo-caixa' : '';
+  return `<img class="fn-logo${caixa}" alt="" width="${px}" height="${px}" style="width:${px}px;height:${px}px" data-banco="${escHtml(banco.id)}" data-inicial="${escHtml(inicial)}" data-cor="${escHtml(cor)}" data-tinta="${escHtml(tinta)}" />`;
 }

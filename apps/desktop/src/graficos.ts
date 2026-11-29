@@ -73,6 +73,14 @@ export function barras(serie: { mes: string; receitas: number; despesas: number 
   return `<svg class="fn-barras-svg" viewBox="0 0 ${w} ${h}" width="100%" height="${h}" role="img" aria-label="Últimos 6 meses">${grades}${cols}</svg>`;
 }
 
+/** Barra gasto/orçamento. Âmbar a partir de 80% e vermelho a partir de 100%. A cor é a classe. */
+export function barraOrcamento(gasto: number, teto: number): string {
+  if (teto <= 0) return '';
+  const pct = Math.round((Math.max(0, gasto) / teto) * 100);
+  const cls = pct >= 100 ? 'fn-orc-estouro' : pct >= 80 ? 'fn-orc-apertado' : 'fn-orc-ok';
+  return `<span class="fn-orc ${cls}" title="${pct}%"><i style="width:${Math.min(pct, 100)}%"></i></span>`;
+}
+
 /** Linha de 80×24, sem eixos. A cor vem do currentColor. */
 export function sparkline(valores: number[]): string {
   const w = 80;

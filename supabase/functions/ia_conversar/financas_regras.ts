@@ -49,6 +49,8 @@ export interface FixaFin {
   category: string | null;
   /** Último mês em que a fixa vale (AAAA-MM-DD). No mês seguinte ela sai. */
   ends_on?: string | null;
+  /** Primeiro vencimento (AAAA-MM-DD). Não há parcela antes desta data. */
+  starts_on?: string | null;
   /** Quantas vezes, quando a fixa tem fim. */
   total_installments?: number | null;
   currency?: string | null;
@@ -94,16 +96,58 @@ export function somarMeses(data: string, n: number, dia?: number): string {
 
 export const mesDe = (data: string) => data.slice(0, 7);
 
+const mesesEntre = (deMes: string, ateMes: string) => {
+  const [a, m] = deMes.split('-').map(Number) as [number, number];
+  const [b, n] = ateMes.split('-').map(Number) as [number, number];
+  return b * 12 + n - (a * 12 + m);
+};
+
 /** Vencimento da conta fixa num mês ("AAAA-MM"), ou null se ela não vale nesse mês. */
-export function vencimentoFixa(f: Pick<FixaFin, 'day_of_month' | 'active' | 'until' | 'ends_on'>, mes: string, criadaEm?: string): string | null {
+export function vencimentoFixa(
+  f: Pick<FixaFin, 'day_of_month' | 'active' | 'until' | 'ends_on' | 'starts_on' | 'total_installments'>,
+  mes: string,
+  criadaEm?: string,
+): string | null {
   if (!f.active) return null;
   const [a, m] = mes.split('-').map(Number) as [number, number];
   const d = diaNoMes(a, m, f.day_of_month);
   if (f.until && d > f.until) return null;
   // ends_on é o último mês: dezembro não entra se o fim é novembro.
   if (f.ends_on && mes > f.ends_on.slice(0, 7)) return null;
-  if (criadaEm && mes < mesDe(criadaEm)) return null;
+  const inicio = f.starts_on?.slice(0, 10) || null;
+  if (inicio) {
+    if (d < inicio) return null;
+    const vezes = f.total_installments && f.total_installments > 0 ? Math.round(f.total_installments) : 0;
+    if (vezes) {
+      const n = mesesEntre(inicio.slice(0, 7), mes);
+      if (n < 0 || n >= vezes) return null;
+    }
+  } else if (criadaEm && mes < mesDe(criadaEm)) return null;
   return d;
+}
+
+/**
+ * Vencimentos da conta fixa dentro de [de, ate]. Nada antes de starts_on,
+ * no máximo N a partir do primeiro, e nada no mês seguinte a ends_on.
+ */
+export function ocorrencias(
+  f: Pick<FixaFin, 'day_of_month' | 'active' | 'until' | 'ends_on' | 'starts_on' | 'total_installments'>,
+  de: string,
+  ate: string,
+): string[] {
+  if (!f.active || ate < de) return [];
+  const ancora = f.starts_on?.slice(0, 10) || de;
+  const teto = f.total_installments && f.total_installments > 0 ? Math.round(f.total_installments) : 480;
+  const saida: string[] = [];
+  for (let i = 0; i < teto; i++) {
+    const mes = mesDe(somarMeses(`${mesDe(ancora)}-01`, i));
+    if (f.ends_on && mes > f.ends_on.slice(0, 7)) break;
+    const d = vencimentoFixa(f, mes);
+    if (!d) continue;
+    if (d > ate) break;
+    if (d >= de) saida.push(d);
+  }
+  return saida;
 }
 
 /**
@@ -143,6 +187,26 @@ export function parcelar(totalCentavos: number, n: number, primeira: string): { 
  * Saldo de uma conta. Na conta e na carteira só conta o que foi pago; no cartão toda compra pesa
  * (o saldo negativo é o que se deve) e o pagamento da fatura entra como transferência.
  */
+/** Soma o saldo das contas e carteiras. Cartão não entra. */
+export function saldoTotal(contas: ContaFin[], lancs: LancamentoFin[], ate?: string): number {
+  let t = 0;
+  for (const c of contas) {
+    if (c.kind === 'cartao') continue;
+    t += saldo(c, lancs, ate);
+  }
+  return t;
+}
+
+/** Soma a dívida dos cartões. Conta e carteira não entram. */
+export function faturaTotal(contas: ContaFin[], lancs: LancamentoFin[]): number {
+  let t = 0;
+  for (const c of contas) {
+    if (c.kind !== 'cartao') continue;
+    t += dividaCartao(c, lancs);
+  }
+  return t;
+}
+
 export function saldo(conta: ContaFin, lancs: LancamentoFin[], ate?: string): number {
   let s = conta.opening_balance_cents;
   for (const l of lancs) {
@@ -297,11 +361,11 @@ const diferencaMeses = (de: string, ate: string) => {
  * (1 no mês em que ela começa). Sem fim, devolve null.
  */
 export function progressoFixa(
-  f: Pick<FixaFin, 'ends_on' | 'total_installments'> & { created_at?: string | null },
+  f: Pick<FixaFin, 'ends_on' | 'total_installments' | 'starts_on'> & { created_at?: string | null },
   hoje: string,
 ): { atual: number; total: number; termina: string } | null {
   const fim = f.ends_on?.slice(0, 7) || null;
-  const criado = f.created_at?.slice(0, 7) || null;
+  const criado = f.starts_on?.slice(0, 7) || f.created_at?.slice(0, 7) || null;
   let total = f.total_installments && f.total_installments > 0 ? Math.round(f.total_installments) : null;
   let inicio = criado;
   if (!inicio && fim && total) inicio = mesDe(somarMeses(`${fim}-01`, -(total - 1)));
@@ -518,4 +582,51 @@ export function normalizarCategoria(txt: string): string | null {
   const alta = primeira.toLocaleUpperCase('pt-BR');
   if (primeira !== alta) s = alta + s.slice(1);
   return s;
+}
+
+const tetoParcelas = (n: number) => Math.max(1, Math.min(Math.floor(n) || 1, 48));
+
+/** Valor de cada parcela igual. O resto dos centavos fica na primeira, como em parcelar. */
+export function cadaParcela(totalCentavos: number, n: number): number {
+  return Math.floor(Math.max(0, Math.round(totalCentavos)) / tetoParcelas(n));
+}
+
+/** Total quando o dono muda o valor de cada parcela: parcela × N. */
+export function totalDasParcelas(cadaCentavos: number, n: number): number {
+  return Math.max(0, Math.round(cadaCentavos)) * tetoParcelas(n);
+}
+
+const MES_FRASE = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+
+function reaisFrase(c: number): string {
+  const t = reais(c);
+  return t.endsWith(',00') ? t.slice(0, -3) : t;
+}
+
+/** Uma frase pronta do mês, sem IA. */
+export function fraseDoMes(despesasCents: number, anteriorCents: number, mes: string, maiorCategoria: string | null): string {
+  const i = Number(mes.slice(5, 7)) - 1;
+  const nome = MES_FRASE[i] ?? mes;
+  const ant = MES_FRASE[(i + 11) % 12] ?? '';
+  let s = `Você gastou ${reaisFrase(despesasCents)} em ${nome}`;
+  const c = comparativo(despesasCents, anteriorCents);
+  if (c.pct != null && c.pct !== 0) s += `, ${Math.abs(c.pct)}% a ${c.pct < 0 ? 'menos' : 'mais'} que ${ant}`;
+  s += maiorCategoria ? `. Maior gasto: ${maiorCategoria}.` : '.';
+  return s;
+}
+
+/** Mensagem de salvamento para o dono. O detalhe técnico fica no console. */
+export function erroHumano(e: unknown): string {
+  const msg = e instanceof Error
+    ? e.message
+    : (e && typeof e === 'object' && 'message' in e ? String((e as { message: unknown }).message) : String(e ?? ''));
+  const code = e && typeof e === 'object' && 'code' in e ? String((e as { code: unknown }).code) : '';
+  console.error(e);
+  if (code === '23505' || /duplicate key|unique constraint|fin_accounts_nome_idx/i.test(msg)) {
+    return 'Você já tem uma conta com esse nome.';
+  }
+  if (/failed to fetch|networkerror|network request failed|load failed|sem conex[aã]o|offline|fetch failed/i.test(msg)) {
+    return 'Sem conexão. Tente de novo.';
+  }
+  return 'Não consegui salvar. Tente de novo.';
 }

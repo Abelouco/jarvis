@@ -1,4 +1,5 @@
 // Janela central reutilizável: fundo escurecido, foco preso, Esc e clique fora fecham.
+import { fecharMenus } from './menuFlutuante';
 
 const abertos: (() => void)[] = [];
 
@@ -51,10 +52,17 @@ export function abrirModal(op: {
   const fecharDireto = () => {
     if (fechado) return;
     fechado = true;
-    fundo.remove();
+    fecharMenus();
     document.removeEventListener('keydown', tecla);
     const i = abertos.indexOf(fecharDireto);
     if (i >= 0) abertos.splice(i, 1);
+    const reduzir = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const tirar = () => fundo.remove();
+    if (reduzir) tirar();
+    else {
+      fundo.classList.add('md-saindo');
+      window.setTimeout(tirar, 180);
+    }
   };
   const pedir = () => {
     if (op.sujo?.() && !confirm('Descartar o que foi preenchido?')) return;

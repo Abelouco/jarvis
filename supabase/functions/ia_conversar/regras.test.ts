@@ -427,7 +427,7 @@ test('e-mail: escolha por critério só aceita números da lista', () => {
 
 // ---------- finanças (Fase 4 · etapa 6) ----------
 import {
-  aVencer, centavos, comparativo, dividaCartao, faturaDaCompra, parcelasAtivas, parcelar, periodoDaFatura, porCategoria, progressoFixa, reais, resumoMes, saldo, serieMeses, somarMeses, normalizarCategoria, proximosVencimentos, statusCartao, usoCartao, vencimentoFixa,
+  aVencer, cadaParcela, centavos, comparativo, dividaCartao, erroHumano, faturaDaCompra, faturaTotal, fraseDoMes, ocorrencias, parcelasAtivas, parcelar, periodoDaFatura, porCategoria, progressoFixa, reais, resumoMes, saldo, saldoTotal, serieMeses, somarMeses, normalizarCategoria, proximosVencimentos, statusCartao, totalDasParcelas, usoCartao, vencimentoFixa,
   type ContaFin, type FixaFin, type LancamentoFin,
 } from './financas_regras.ts';
 
@@ -679,6 +679,50 @@ test('finanças: parcelas ainda em curso', () => {
     { descricao: 'Tênis', parcela_atual: 2, total_parcelas: 3, valor_parcela_cents: 3333, restante_cents: 3333 },
   ]);
   assert.deepEqual(parcelasAtivas(rows, '2026-04-01'), []);
+});
+
+test('finanças v4: ocorrências da conta fixa', () => {
+  const base = {
+    day_of_month: 25, active: true, until: null, ends_on: null, total_installments: 6, starts_on: '2026-12-25',
+  };
+  assert.deepEqual(ocorrencias(base, '2026-11-01', '2026-11-30'), []);
+  assert.deepEqual(ocorrencias(base, '2026-12-01', '2027-05-31'), [
+    '2026-12-25', '2027-01-25', '2027-02-25', '2027-03-25', '2027-04-25', '2027-05-25',
+  ]);
+  const semFim = { ...base, total_installments: null, ends_on: null };
+  assert.deepEqual(ocorrencias(semFim, '2026-12-01', '2027-02-28'), ['2026-12-25', '2027-01-25', '2027-02-25']);
+  const terminada = { ...base, total_installments: null, ends_on: '2027-01-25' };
+  assert.deepEqual(ocorrencias(terminada, '2026-12-01', '2027-05-31'), ['2026-12-25', '2027-01-25']);
+  assert.equal(ocorrencias({ ...base, starts_on: '2026-12-25', day_of_month: 10, total_installments: null }, '2026-12-01', '2026-12-31').length, 0);
+});
+
+test('finanças v4: saldo total ignora cartão e a fatura ignora conta', () => {
+  const conta = { id: 'a', name: 'Pagbank', kind: 'conta', opening_balance_cents: 10000, closing_day: null, due_day: null };
+  const carteira = { id: 'b', name: 'Carteira', kind: 'carteira', opening_balance_cents: 500, closing_day: null, due_day: null };
+  const cartao = { id: 'c', name: 'Cartão Pagbank', kind: 'cartao', opening_balance_cents: -80000, closing_day: 1, due_day: 10, credit_limit_cents: 300000 };
+  const compra = {
+    id: 'l', kind: 'despesa', amount_cents: 2000, account_id: 'c', to_account_id: null,
+    occurred_on: '2026-11-02', paid: false, due_on: null, category: null, description: 'Mercado', recurring_id: null,
+  };
+  assert.equal(saldoTotal([conta, carteira, cartao], [compra]), 10500);
+  assert.equal(faturaTotal([conta, carteira, cartao], [compra]), 82000);
+  assert.equal(faturaTotal([conta], []), 0);
+});
+
+test('finanças v4: erro de salvamento em frase humana', () => {
+  assert.equal(erroHumano(new Error('duplicate key value violates unique constraint "fin_accounts_nome_idx"')), 'Você já tem uma conta com esse nome.');
+  assert.equal(erroHumano({ code: '23505', message: 'qualquer' }), 'Você já tem uma conta com esse nome.');
+  assert.equal(erroHumano(new TypeError('Failed to fetch')), 'Sem conexão. Tente de novo.');
+  assert.equal(erroHumano(new Error('column starts_on does not exist')), 'Não consegui salvar. Tente de novo.');
+});
+
+test('finanças v4: total e valor da parcela se ajustam', () => {
+  assert.equal(cadaParcela(120000, 3), 40000);
+  assert.equal(totalDasParcelas(40000, 3), 120000);
+  assert.equal(cadaParcela(10000, 3), 3333);
+  assert.equal(totalDasParcelas(3333, 3), 9999);
+  assert.equal(parcelar(120000, 3, '2026-12-25').reduce((s, p) => s + p.valor, 0), 120000);
+  assert.equal(fraseDoMes(320000, 363636, '2026-11', 'Mercado'), 'Você gastou R$ 3.200 em novembro, 12% a menos que outubro. Maior gasto: Mercado.');
 });
 
 import { pareceFinancas } from './financas.ts';

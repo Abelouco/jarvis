@@ -1,14 +1,16 @@
 // Aba Finanças: painel do mês, contas e cartões, a vencer e lançamentos.
 // Tudo direto no Supabase por `jarvis.financas`; a conversa faz o mesmo ("gastei 45 no mercado").
 import {
-  comparativo, diaDaSemana, dividaCartao, hojeSP, mesDe, normalizarCategoria, parcelasAtivas,
-  porCategoria, progressoFixa, proximosVencimentos, serieMeses, somarDias, somarMeses, statusCartao, usoCartao,
+  cadaParcela, comparativo, diaDaSemana, dividaCartao, erroHumano, fraseDoMes, hojeSP, mesDe, normalizarCategoria, parcelasAtivas,
+  porCategoria, progressoFixa, proximosVencimentos, serieMeses, somarDias, somarMeses, statusCartao, totalDasParcelas, usoCartao,
   type CategoriaFin, type ContaFin, type Fixa, type Lancamento, type PainelFinancas, type StatusCartao,
 } from '@jarvis/core';
 import { acharBanco, bancoCompativel, BANCOS, ERRO_BANCO, logoBanco, type Banco } from './bancos';
-import { campoDinheiro, formatarCentavos, lerCampo, nomeMoeda, zerarCampo } from './campoDinheiro';
-import { barras, moeda, rosca, sparkline } from './graficos';
+import { campoData, campoDia } from './calendario';
+import { campoDinheiro, definirCents, formatarCentavos, lerCampo, nomeMoeda } from './campoDinheiro';
+import { barraOrcamento, barras, moeda, rosca, sparkline } from './graficos';
 import { jarvis } from './jarvis';
+import { abrirMenu, mostrarToast, teclaDoMenu } from './menuFlutuante';
 import { abrirModal, fecharModais } from './modal';
 
 const BANDEIRAS_URL: Record<string, string> = {
@@ -92,42 +94,28 @@ function classeUso(pct: number | null): string {
   return 'fn-uso-ok';
 }
 
-// Cache no localStorage: a pasta de dados do Tauri fica no AppData (C:) e o projeto não usa reqwest.
-function hidratarLogos(raiz: ParentNode) {
-  let cache: Record<string, string> = {};
-  try { cache = JSON.parse(localStorage.getItem('jarvis.bancos.logos') ?? '{}') as Record<string, string>; } catch { cache = {}; }
-  const gravar = () => { try { localStorage.setItem('jarvis.bancos.logos', JSON.stringify(cache)); } catch { /* segue pela rede */ } };
-  raiz.querySelectorAll<HTMLImageElement>('img.fn-logo[data-dominio]').forEach((img) => {
-    const dominio = img.dataset.dominio ?? '';
-    const circulo = () => {
-      if (!img.isConnected) return;
-      const s = document.createElement('span');
-      s.className = 'fn-inicial';
-      s.textContent = img.dataset.inicial || '?';
-      s.style.width = img.style.width || `${img.width}px`;
-      s.style.height = img.style.height || `${img.height}px`;
-      s.style.background = img.dataset.cor || '#5c6b7a';
-      s.style.color = img.dataset.tinta || '#fff';
-      img.replaceWith(s);
-    };
-    img.onerror = circulo;
-    img.onload = () => { if (img.naturalWidth > 0 && img.naturalWidth < 32) circulo(); };
-    if (cache[dominio]) { img.src = cache[dominio]; return; }
-    fetch(img.src).then((r) => (r.ok ? r.blob() : Promise.reject(new Error('sem logo')))).then((blob) => new Promise<string>((ok, falha) => {
-      const leitor = new FileReader();
-      leitor.onload = () => ok(String(leitor.result));
-      leitor.onerror = () => falha(new Error('leitura'));
-      leitor.readAsDataURL(blob);
-    })).then((data) => {
-      const prova = new Image();
-      prova.onload = () => {
-        if (prova.naturalWidth < 32) { circulo(); return; }
-        cache[dominio] = data;
-        gravar();
-        if (img.isConnected) img.src = data;
-      };
-      prova.src = data;
-    }).catch(() => { /* a tag img ainda mostra o endereço */ });
+const arquivosLogo = import.meta.glob('./assets/bancos/*.png', { eager: true, import: 'default', query: '?url' }) as Record<string, string>;
+
+function urlLogo(id: string): string | null {
+  const chave = Object.keys(arquivosLogo).find((k) => k.endsWith('/' + id + '.png'));
+  return chave ? arquivosLogo[chave] ?? null : null;
+}
+
+function aplicarLogos(raiz: ParentNode) {
+  raiz.querySelectorAll<HTMLImageElement>('img.fn-logo[data-banco]').forEach((img) => {
+    const src = urlLogo(img.dataset.banco ?? '');
+    if (!src) {
+      const bola = document.createElement('span');
+      bola.className = 'fn-inicial';
+      bola.textContent = img.dataset.inicial || '?';
+      bola.style.width = img.style.width || img.width + 'px';
+      bola.style.height = img.style.height || img.height + 'px';
+      bola.style.background = img.dataset.cor || '#5c6b7a';
+      bola.style.color = img.dataset.tinta || '#fff';
+      img.replaceWith(bola);
+      return;
+    }
+    img.src = src;
   });
 }
 
@@ -157,6 +145,7 @@ export function htmlFinancas(): string {
     </div>
   </header>
   <p class="fn-erro" hidden></p>
+  <p class="fn-frase"></p>
   <div class="fn-nums"></div>
   <div class="fn-graficos">
     <section class="fn-bloco"><h3>Onde foi o dinheiro</h3><div class="fn-graf-rosca"></div></section>
@@ -166,18 +155,8 @@ export function htmlFinancas(): string {
     <section class="fn-col">
       <h3>A vencer</h3>
       <ul class="fn-vencer"></ul>
-      <details class="fn-nova-fixa">
-        <summary>+ conta fixa</summary>
-        <form class="fn-form-fixa" autocomplete="off">
-          <input name="description" placeholder="Ex.: Aluguel" maxlength="200" required />
-          <div class="fn-campo-fixa"></div>
-          <input name="day_of_month" type="number" min="1" max="31" placeholder="Dia do mês" required />
-          <label class="fn-span">Termina em <input name="termina" type="month" /></label>
-          <label class="fn-span">Número de parcelas <input name="parcelas" type="number" min="1" max="480" placeholder="Ex.: 48" /></label>
-          <button class="fn-salvar">Salvar</button>
-        </form>
-        <ul class="fn-fixas"></ul>
-      </details>
+      <button type="button" class="fn-nova-fixa">+ conta fixa</button>
+      <ul class="fn-fixas"></ul>
     </section>
     <section class="fn-col"><h3>Parcelas</h3><ul class="fn-parcelas"></ul></section>
     <section class="fn-col fn-lado">
@@ -208,8 +187,6 @@ type ContaPainel = ContaFin & { saldo: number };
 
 export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) {
   const $ = <T extends Element>(s: string) => raiz.querySelector<T>(s)!;
-  const fixaCampo = campoDinheiro('valor', 0, 'BRL');
-  $<HTMLElement>('.fn-campo-fixa').replaceWith(fixaCampo);
 
   let mes = mesDe(hojeSP());
   let painel: PainelFinancas | null = null;
@@ -231,7 +208,7 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
   };
   const tentar = async (f: () => Promise<unknown>) => {
     try { erro(''); await f(); op.pulsar(); recarregar(); }
-    catch (e) { erro(`Não consegui salvar (${e instanceof Error ? e.message : e}).`); }
+    catch (e) { erro(erroHumano(e)); }
   };
   const nomeConta = (id: string | null) => painel?.contas.find((c) => c.id === id)?.name ?? null;
   const todos = () => painel?.todos ?? lancs;
@@ -270,9 +247,14 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     return `<small class="fn-delta fn-moeda ${bom ? 'fn-sobe' : 'fn-desce'}">${sobe ? '▲' : '▼'}${pct} vs ${esc(nome)}</small>`;
   }
 
-  function htmlMini(c: ContaFin): string {
-    const bandeira = urlBandeira(c.brand);
-    return `<span class="fn-mini" style="background:${gradienteDoCartao(corValida(c.color))}">${bandeira ? `<img alt="" src="${bandeira}" />` : ''}</span>`;
+  function htmlBandeira(marca: string | null | undefined): string {
+    const src = urlBandeira(marca);
+    return src ? `<span class="fn-bandeira"><img alt="" src="${src}" /></span>` : '';
+  }
+  function rotuloCartao(c: ContaFin): string {
+    const banco = BANCOS.find((b) => b.id === c.bank_id) ?? acharBanco(c.name);
+    if (banco && (c.name === banco.nome || c.name === 'Cartão ' + banco.nome)) return 'Cartão ' + banco.nome;
+    return c.name || 'Cartão';
   }
   function htmlBarra(pct: number | null): string {
     if (pct == null) return '';
@@ -290,19 +272,18 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
       <strong class="fn-moeda">${formatarCentavos(st.fatura_cents, 'BRL')}</strong>
       <span class="fn-cc-dias">fecha ${c.closing_day ?? '—'} · vence ${c.due_day ?? c.closing_day ?? '—'}</span>
       ${htmlBarra(st.uso_pct)}${disp}
-      ${bandeira ? `<img class="fn-cc-bandeira" alt="" src="${bandeira}" />` : ''}
+      ${bandeira ? `<span class="fn-bandeira fn-cc-bandeira"><img alt="" src="${bandeira}" /></span>` : ''}
     </button>`;
   }
   function htmlLinhaCartao(c: ContaPainel, solto: boolean): string {
     const st = statusCartao(c, todos(), hojeSP());
     const banco = !c.bank_id ? acharBanco(c.name) : null;
     const salvar = banco ? `<button type="button" class="fn-salvar-banco" data-id="${c.id}">Salvar banco</button>` : '';
-    const oficial = BANCOS.find((b) => b.id === (c.bank_id || acharBanco(c.name)?.id))?.nome;
-    const rotulo = !c.name || c.name === oficial ? 'Cartão' : c.name;
+    const rotulo = rotuloCartao(c);
     return `<div class="fn-cartao-linha${solto ? ' fn-cartao-solto' : ''}">
       ${solto ? logoConta(c, 36) : ''}
       <button type="button" class="fn-cartao-corpo" data-conta="${c.id}">
-        ${htmlMini(c)}
+        ${htmlBandeira(c.brand)}
         <span class="fn-cartao-txt"><strong>${esc(rotulo)}</strong><small class="fn-st fn-st-${st.situacao}">${esc(textoStatus(st))}</small>${htmlBarra(st.uso_pct)}</span>
         <strong class="fn-moeda">${formatarCentavos(st.fatura_cents, 'BRL')}</strong>
       </button>
@@ -311,7 +292,7 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
   }
   function htmlLista(grandes: boolean): string {
     const contas = (painel?.contas ?? []) as ContaPainel[];
-    if (!contas.length) return '<p class="fn-vazio">Nenhuma conta ainda.</p>';
+    if (!contas.length) return '<button type="button" class="fn-vazio-acao" data-vazio="conta"><span class="fn-vazio-icone" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M3 10h18"/></svg></span><span>Adicione sua primeira conta</span></button>';
     const usados = new Set<string>();
     const blocos: string[] = [];
     const linhaConta = (c: ContaPainel) => {
@@ -343,16 +324,21 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     const menu = $<HTMLElement>('.fn-filtro-menu');
     const atual = contas.find((c) => c.id === filtroConta);
     btn.innerHTML = atual ? `${logoConta(atual, 18)}<span>${esc(atual.name)}</span>` : '<span>Todas as contas</span>';
-    menu.innerHTML = `<li role="option" data-id=""><span>Todas as contas</span></li>` + contas.map((c) => `<li role="option" data-id="${c.id}">${logoConta(c, 22)}<span>${esc(c.name)}</span></li>`).join('');
-    hidratarLogos(menu);
-    hidratarLogos(btn);
+    const liFiltro = (c: ContaFin) => `<li class="mf-opcao" role="option" data-id="${c.id}">${logoConta(c, 22)}<span>${esc(c.name)}</span></li>`;
+    const normais = contas.filter((c) => c.kind !== 'cartao');
+    const cartoes = contas.filter((c) => c.kind === 'cartao');
+    menu.innerHTML = `<li class="mf-opcao" role="option" data-id=""><span>Todas as contas</span></li>`
+      + (normais.length ? '<li class="mf-grupo">Contas</li>' + normais.map(liFiltro).join('') : '')
+      + (cartoes.length ? '<li class="mf-grupo">Cartões de crédito</li>' + cartoes.map(liFiltro).join('') : '');
+    aplicarLogos(menu);
+    aplicarLogos(btn);
   }
   function desenharTabela() {
     const box = $<HTMLElement>('.fn-tabela');
     const doMes = lancs.filter((l) => mesDe(l.occurred_on) === mes);
     if (!doMes.length) {
       const nome = new Date(`${mes}-15T12:00:00Z`).toLocaleDateString('pt-BR', { month: 'long', timeZone: 'UTC' });
-      box.innerHTML = `<p class="fn-vazio">Nada lançado em ${esc(nome)}. Diga 'gastei 45 no mercado' ou toque em + Lançar.</p>`;
+      box.innerHTML = `<button type="button" class="fn-vazio-acao" data-vazio="lancar"><span class="fn-vazio-icone" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 5v14M5 12h14"/></svg></span><span>Nada lançado em ${esc(nome)}. Lance o primeiro.</span></button>`;
       return;
     }
     const q = busca.trim().toLocaleLowerCase('pt-BR');
@@ -362,7 +348,11 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
       if (filtroConta && l.account_id !== filtroConta && l.to_account_id !== filtroConta) return false;
       if (!q) return true;
       const onde = `${nomeConta(l.account_id) ?? ''} ${nomeConta(l.to_account_id) ?? ''}`;
-      return `${l.description} ${l.category ?? ''} ${onde}`.toLocaleLowerCase('pt-BR').includes(q);
+      const texto = `${l.description} ${l.category ?? ''} ${onde}`.toLocaleLowerCase('pt-BR');
+      if (texto.includes(q)) return true;
+      const mostrado = formatarCentavos(l.amount_cents, l.currency ?? 'BRL').toLocaleLowerCase('pt-BR');
+      const reaisTxt = (l.amount_cents / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      return mostrado.includes(q) || reaisTxt.includes(q);
     });
     if (!filtrados.length) { box.innerHTML = '<p class="fn-vazio">Nada com esse filtro.</p>'; return; }
     const porDia = new Map<string, Lancamento[]>();
@@ -383,9 +373,10 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
         const parcela = l.installment_total ? ` <small>${l.installment_no}/${l.installment_total}</small>` : '';
         const sinal = l.kind === 'receita' ? '+' : l.kind === 'despesa' ? '−' : '';
         const aberto = !l.paid && l.kind !== 'transferencia';
+        const agendado = aberto && conta?.kind !== 'cartao' && l.occurred_on > hojeSP();
         return `<div class="fn-linha fn-${l.kind}${aberto ? ' fn-aberto' : ''}" data-id="${l.id}">
           <span class="fn-icone fn-c${cores.get(l.category?.trim() || 'Outros') ?? 7}" aria-hidden="true">${esc(cat.charAt(0).toLocaleUpperCase('pt-BR') || '?')}</span>
-          <div class="fn-desc"><strong>${esc(l.description)}${parcela}</strong><span class="fn-onde">${conta ? logoConta(conta, 16) : ''}${esc(onde)}</span></div>
+          <div class="fn-desc"><strong>${esc(l.description)}${parcela}${agendado ? ' <small>agendado</small>' : ''}</strong><span class="fn-onde">${conta ? logoConta(conta, 16) : ''}${esc(onde)}</span></div>
           <span class="fn-valor fn-moeda">${sinal}${formatarCentavos(l.amount_cents, l.currency ?? 'BRL')}</span>
           <button type="button" class="fn-check" title="${aberto ? 'Marcar como pago' : 'Voltar para a pagar'}" ${l.kind === 'transferencia' ? 'disabled' : ''}>${aberto ? '' : '✓'}</button>
           <button type="button" class="fn-x" title="Apagar">×</button>
@@ -393,7 +384,7 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
       }).join('');
       return `<div class="fn-grupo"><div class="fn-dia"><span>${esc(rotuloDia(dia))}</span><strong class="fn-moeda ${liquido < 0 ? 'fn-desce' : 'fn-sobe'}">${moeda(liquido)}</strong></div>${linhas}</div>`;
     }).join('');
-    hidratarLogos(box);
+    aplicarLogos(box);
   }
 
   function desenharPainel() {
@@ -433,12 +424,20 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     ].join('');
     const fatias = porCategoria(lancsReal, mes);
     const total = fatias.reduce((s, f) => s + f.cents, 0);
+    $<HTMLElement>('.fn-frase').textContent = fraseDoMes(atual?.despesas ?? 0, anterior?.despesas ?? 0, mes, fatias[0]?.categoria ?? null);
+    const legenda = fatias.map((f, i) => {
+      const cat = categorias.find((c) => c.kind === 'despesa' && c.name === f.categoria);
+      const teto = cat?.monthly_budget_cents ?? 0;
+      const barra = teto > 0 ? barraOrcamento(f.cents, teto) : '';
+      const btn = cat?.id ? `<button type="button" class="fn-orc-btn" data-orc="${cat.id}" data-nome="${esc(f.categoria)}" data-teto="${teto}">orçamento</button>` : '';
+      return `<li data-fatia="${i}"><span class="fn-leg-nome"><i class="fn-ponto fn-c${(i % 7) + 1}"></i><span>${esc(f.categoria)}</span><b class="fn-moeda">${moeda(f.cents)} · ${f.pct}%</b></span>${barra}${btn}</li>`;
+    }).join('');
     $<HTMLElement>('.fn-graf-rosca').innerHTML = `<div class="fn-rosca">${rosca(fatias.map((f) => ({ valor: f.cents })), total)}
-      ${fatias.length ? `<ul class="fn-legenda">${fatias.map((f, i) => `<li data-fatia="${i}"><i class="fn-ponto fn-c${(i % 7) + 1}"></i><span>${esc(f.categoria)}</span><b class="fn-moeda">${moeda(f.cents)} · ${f.pct}%</b></li>`).join('')}</ul>` : '<p class="fn-vazio">Sem despesas no mês.</p>'}</div>`;
+      ${fatias.length ? `<ul class="fn-legenda">${legenda}</ul>` : '<p class="fn-vazio">Sem despesas no mês.</p>'}</div>`;
     $<HTMLElement>('.fn-graf-barras').innerHTML = barras(serie, mes);
     const hoje = hojeSP();
     $<HTMLElement>('.fn-ccs').innerHTML = htmlLista(false);
-    hidratarLogos($<HTMLElement>('.fn-ccs'));
+    aplicarLogos($<HTMLElement>('.fn-ccs'));
     const itens = proximosVencimentos(p.fixas, p.contas, todos(), hoje);
     $<HTMLUListElement>('.fn-vencer').innerHTML = itens.length ? itens.map((v) => {
       const fixa = v.tipo === 'fixa' ? p.fixas.find((f) => f.id === v.id) : null;
@@ -448,14 +447,14 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
         <strong class="fn-moeda">${v.kind === 'receita' ? '+' : '−'}${moeda(v.valor)}</strong>
         <button type="button" class="fn-pagar">✓ pago</button>
         ${v.tipo === 'fixa' ? '<button type="button" class="fn-x" title="Apagar conta fixa">×</button>' : ''}</li>`;
-    }).join('') : '<li class="fn-vazio">Nada a vencer.</li>';
+    }).join('') : '<li><button type="button" class="fn-vazio-acao" data-vazio="fixa">Nada a vencer. Crie uma conta fixa.</button></li>';
     const parcelas = parcelasAtivas(lancs, hoje);
     $<HTMLUListElement>('.fn-parcelas').innerHTML = parcelas.length ? parcelas.map((item) => {
       const pct = item.total_parcelas > 0 ? Math.round((item.parcela_atual / item.total_parcelas) * 100) : 0;
       return `<li><div class="fn-parc-topo"><strong>${esc(item.descricao)}</strong><span>${item.parcela_atual}/${item.total_parcelas}</span></div>
         <div class="fn-parc-val"><span class="fn-moeda">${moeda(item.valor_parcela_cents)}</span><span class="fn-moeda">falta ${moeda(item.restante_cents)}</span></div>
         <span class="fn-prog"><i style="width:${pct}%"></i></span></li>`;
-    }).join('') : '<li class="fn-vazio">Nenhuma compra parcelada em aberto.</li>';
+    }).join('') : '<li><button type="button" class="fn-vazio-acao" data-vazio="lancar">Nenhuma compra parcelada. Lance no cartão.</button></li>';
     $<HTMLUListElement>('.fn-fixas').innerHTML = p.fixas.filter((f) => f.active && progressoFixa(f, hoje)).map((f) => {
       const prog = progressoFixa(f, hoje)!;
       const mm = Number(prog.termina.slice(5, 7));
@@ -493,41 +492,72 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     }
   }
 
+  function destacar(nome: string, q: string): string {
+    if (!q) return esc(nome);
+    const i = nome.toLocaleLowerCase('pt-BR').indexOf(q.toLocaleLowerCase('pt-BR'));
+    if (i < 0) return esc(nome);
+    return esc(nome.slice(0, i)) + '<mark class="mf-marca">' + esc(nome.slice(i, i + q.length)) + '</mark>' + esc(nome.slice(i + q.length));
+  }
+
   function campoBanco(inicial: Banco | null) {
     const wrap = document.createElement('div');
-    wrap.className = 'fn-busca';
+    wrap.className = 'fn-banco';
     const logo = document.createElement('span');
+    logo.className = 'fn-banco-logo';
     const input = document.createElement('input');
     input.placeholder = 'Banco';
     input.autocomplete = 'off';
     input.value = inicial?.nome ?? '';
     const lista = document.createElement('ul');
-    lista.className = 'fn-busca-lista';
+    lista.className = 'mf-menu';
     lista.hidden = true;
+    let indice = 0;
+    let fechar = () => {};
     const pintar = () => {
       const b = acharBanco(input.value);
-      logo.innerHTML = b ? logoBanco(b.id, b.nome, 22) : '';
-      hidratarLogos(logo);
+      logo.innerHTML = b ? logoBanco(b.id, b.nome, 28) : '';
+      aplicarLogos(logo);
     };
+    const itens = () => Array.from(lista.querySelectorAll<HTMLElement>('[data-id]'));
+    const marcar = () => itens().forEach((li, i) => li.classList.toggle('mf-ativa', i === indice));
     const filtrar = () => {
-      const q = input.value.trim().toLocaleLowerCase('pt-BR');
-      const itens = BANCOS.filter((b) => !q || [b.nome, b.id, ...b.apelidos].some((n) => n.toLocaleLowerCase('pt-BR').includes(q)) ).slice(0, 8);
-      lista.innerHTML = itens.map((b) => `<li data-id="${b.id}">${logoBanco(b.id, b.nome, 22)}<span>${esc(b.nome)}</span></li>`).join('');
-      lista.hidden = !itens.length;
-      hidratarLogos(lista);
+      const q = input.value.trim();
+      const achados = BANCOS.filter((b) => !q || [b.nome, b.id, ...b.apelidos].some((n) => n.toLocaleLowerCase('pt-BR').includes(q.toLocaleLowerCase('pt-BR')))).slice(0, 8);
+      lista.innerHTML = achados.map((b) => `<li class="mf-opcao" role="option" data-id="${b.id}">${logoBanco(b.id, b.nome, 28)}<span>${destacar(b.nome, q)}</span></li>`).join('');
+      aplicarLogos(lista);
+      indice = 0;
+      marcar();
+      if (!achados.length) { fechar(); return; }
+      if (lista.hidden) fechar = abrirMenu(input, lista);
+    };
+    const escolher = (b: Banco) => {
+      input.value = b.nome;
+      fechar();
+      pintar();
+      input.dispatchEvent(new Event('input', { bubbles: true }));
     };
     input.addEventListener('input', () => { pintar(); filtrar(); });
     input.addEventListener('focus', filtrar);
+    input.addEventListener('keydown', (e) => {
+      if (!itens().length) return;
+      if (lista.hidden && e.key !== 'ArrowDown') return;
+      if (lista.hidden) filtrar();
+      const r = teclaDoMenu(e, indice, itens().length);
+      if (typeof r === 'number') { indice = r; marcar(); itens()[indice]?.scrollIntoView({ block: 'nearest' }); }
+      else if (r === 'escolher') {
+        const b = BANCOS.find((x) => x.id === itens()[indice]?.dataset.id);
+        if (b) escolher(b);
+      } else if (r === 'fechar') fechar();
+    });
     lista.addEventListener('click', (e) => {
       const b = BANCOS.find((x) => x.id === (e.target as HTMLElement).closest<HTMLElement>('[data-id]')?.dataset.id);
-      if (!b) return;
-      input.value = b.nome; lista.hidden = true; pintar(); input.dispatchEvent(new Event('input', { bubbles: true }));
+      if (b) escolher(b);
     });
-    document.addEventListener('pointerdown', (e) => { if (!wrap.contains(e.target as Node)) lista.hidden = true; });
-    wrap.append(logo, input, lista);
+    wrap.append(logo, input);
     pintar();
     return { el: wrap, banco: () => acharBanco(input.value) };
   }
+
 
   function abrirFormaConta(editando: ContaFin | null) {
     let tipo: ContaFin['kind'] = editando?.kind ?? 'conta';
@@ -543,7 +573,7 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     nome.value = editando?.kind === 'carteira' ? editando.name : '';
     const apelido = document.createElement('input');
     apelido.maxLength = 40; apelido.placeholder = 'Apelido (opcional, ex.: Black)';
-    if (editando?.kind === 'cartao' && bancoInicial && editando.name !== bancoInicial.nome) apelido.value = editando.name;
+    if (editando?.kind === 'cartao' && bancoInicial) { const gerado = 'Cartão ' + bancoInicial.nome; if (editando.name !== bancoInicial.nome && editando.name !== gerado) apelido.value = editando.name; }
     const saldo = campoDinheiro('saldo', editando && editando.kind !== 'cartao' ? Math.max(0, editando.opening_balance_cents) : 0, editando?.currency ?? 'BRL');
     const limite = campoDinheiro('limite', editando?.credit_limit_cents ?? 0, 'BRL', { travada: true });
     const faturaIni = editando?.kind === 'cartao' ? Math.max(0, -(editando.opening_balance_cents || 0)) : 0;
@@ -551,12 +581,8 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     const bandeira = document.createElement('select');
     bandeira.innerHTML = '<option value="">Escolha a bandeira</option>' + BANDEIRAS_NOME.map((b) => `<option value="${b.id}">${b.nome}</option>`).join('');
     bandeira.value = editando?.brand ?? '';
-    const fecha = document.createElement('input');
-    fecha.type = 'number'; fecha.min = '1'; fecha.max = '31'; fecha.placeholder = 'Fecha dia';
-    fecha.value = editando?.closing_day ? String(editando.closing_day) : '';
-    const vence = document.createElement('input');
-    vence.type = 'number'; vence.min = '1'; vence.max = '31'; vence.placeholder = 'Vence dia';
-    vence.value = editando?.due_day ? String(editando.due_day) : '';
+    const fecha = campoDia('Fecha', editando?.closing_day ?? null);
+    const vence = campoDia('Vence', editando?.due_day ?? null);
     const dias = document.createElement('div');
     dias.className = 'fn-dias';
     dias.append(fecha, vence);
@@ -597,7 +623,7 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
       paleta.append(b);
     }
     form.append(tipos, ...blocos, aviso, salvar, apagar);
-    const diaOk = (el: HTMLInputElement) => { const n = Number(el.value); return Number.isInteger(n) && n >= 1 && n <= 31; };
+    const diaOk = (el: { valor: () => number | null }) => { const n = el.valor(); return n != null && n >= 1 && n <= 31; };
     const revisar = () => {
       const mostra = new Set(tipo === 'conta' ? ['banco', 'saldo'] : tipo === 'carteira' ? ['nome', 'saldo'] : ['banco', 'apelido', 'bandeira', 'limite', 'fatura', 'dias', 'cor']);
       for (const box of blocos) box.hidden = !mostra.has(box.dataset.qual ?? '');
@@ -607,7 +633,7 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
       let msg = '';
       if (tipo !== 'carteira' && textoBanco && !busca.banco()) msg = ERRO_BANCO;
       if (!msg && tipo === 'cartao' && bandeira.dataset.tocou === '1' && !bandeira.value) msg = 'Escolha a bandeira.';
-      if (!msg && tipo === 'cartao' && (fecha.value || vence.value) && (!diaOk(fecha) || !diaOk(vence))) msg = 'Dia entre 1 e 31.';
+      if (!msg && tipo === 'cartao' && (fecha.valor() || vence.valor()) && (!diaOk(fecha) || !diaOk(vence))) msg = 'Dia entre 1 e 31.';
       aviso.textContent = msg; aviso.hidden = !msg;
       const qualErro = !msg ? '' : (tipo !== 'carteira' && textoBanco && !busca.banco()) ? 'banco' : msg.startsWith('Escolha') ? 'bandeira' : 'dias';
       const alvo = blocos.find((b) => b.dataset.qual === qualErro);
@@ -618,7 +644,7 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     bandeira.addEventListener('change', () => { bandeira.dataset.tocou = '1'; revisar(); });
     form.addEventListener('input', revisar);
     revisar();
-    const foto = () => JSON.stringify({ tipo, banco: busca.banco()?.id ?? '', nome: nome.value, apelido: apelido.value, saldo: lerCampo(saldo).cents, moeda: lerCampo(saldo).moeda, limite: lerCampo(limite).cents, fatura: lerCampo(fatura).cents, bandeira: bandeira.value, fecha: fecha.value, vence: vence.value, cor });
+    const foto = () => JSON.stringify({ tipo, banco: busca.banco()?.id ?? '', nome: nome.value, apelido: apelido.value, saldo: lerCampo(saldo).cents, moeda: lerCampo(saldo).moeda, limite: lerCampo(limite).cents, fatura: lerCampo(fatura).cents, bandeira: bandeira.value, fecha: fecha.valor(), vence: vence.valor(), cor });
     const inicial = foto();
     const modal = abrirModal({
       titulo: editando ? 'Editar' : 'Conta ou cartão',
@@ -635,21 +661,35 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
       e.preventDefault();
       if (salvar.disabled) return;
       const banco = busca.banco();
-      const nomeFinal = tipo === 'carteira' ? nome.value.trim() : tipo === 'cartao' ? (apelido.value.trim() || banco!.nome) : banco!.nome;
-      void tentar(async () => {
-        await jarvis.financas.salvarConta({
-          id: editando?.id, name: nomeFinal, kind: tipo,
-          opening_balance_cents: tipo === 'cartao' ? -lerCampo(fatura).cents : lerCampo(saldo).cents,
-          closing_day: tipo === 'cartao' ? Number(fecha.value) : null,
-          due_day: tipo === 'cartao' ? Number(vence.value) : null,
-          credit_limit_cents: tipo === 'cartao' && lerCampo(limite).cents > 0 ? lerCampo(limite).cents : null,
-          color: tipo === 'cartao' ? cor : null,
-          currency: tipo === 'cartao' ? 'BRL' : lerCampo(saldo).moeda,
-          brand: tipo === 'cartao' ? bandeira.value : null,
-          bank_id: tipo === 'carteira' ? null : banco!.id,
-        });
-        modal.fechar(); fecharModais();
-      });
+      const nomeFinal = tipo === 'carteira' ? nome.value.trim() : tipo === 'cartao' ? (apelido.value.trim() || ('Cartão ' + banco!.nome)) : banco!.nome;
+      const textoBtn = salvar.textContent ?? 'Salvar';
+      salvar.disabled = true;
+      salvar.textContent = 'Salvando…';
+      void (async () => {
+        try {
+          await jarvis.financas.salvarConta({
+            id: editando?.id, name: nomeFinal, kind: tipo,
+            opening_balance_cents: tipo === 'cartao' ? -lerCampo(fatura).cents : lerCampo(saldo).cents,
+            closing_day: tipo === 'cartao' ? fecha.valor() : null,
+            due_day: tipo === 'cartao' ? vence.valor() : null,
+            credit_limit_cents: tipo === 'cartao' && lerCampo(limite).cents > 0 ? lerCampo(limite).cents : null,
+            color: tipo === 'cartao' ? cor : null,
+            currency: tipo === 'cartao' ? 'BRL' : lerCampo(saldo).moeda,
+            brand: tipo === 'cartao' ? bandeira.value : null,
+            bank_id: tipo === 'carteira' ? null : banco!.id,
+          });
+          modal.fechar();
+          fecharModais();
+          mostrarToast('Conta salva');
+          op.pulsar();
+          recarregar();
+        } catch (err) {
+          aviso.textContent = erroHumano(err);
+          aviso.hidden = false;
+          salvar.disabled = false;
+          salvar.textContent = textoBtn;
+        }
+      })();
     });
   }
 
@@ -677,46 +717,100 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     const contaBtn = document.createElement('button'); contaBtn.type = 'button'; contaBtn.className = 'fn-conta-btn';
     const contaMenu = document.createElement('ul'); contaMenu.className = 'fn-conta-menu'; contaMenu.hidden = true;
     const contaBox = document.createElement('div'); contaBox.className = 'fn-conta-escolha'; contaBox.append(contaBtn, contaMenu);
-    const data = document.createElement('input'); data.type = 'date'; data.required = true; data.value = hojeSP();
-    const parcelado = document.createElement('label'); parcelado.className = 'fn-check-linha';
-    const parceladoCk = document.createElement('input'); parceladoCk.type = 'checkbox';
-    parcelado.append(parceladoCk, document.createTextNode(' Parcelado?'));
-    const parcelas = document.createElement('input');
-    parcelas.type = 'number'; parcelas.min = '2'; parcelas.max = '72'; parcelas.placeholder = 'Número de parcelas'; parcelas.hidden = true;
-    const pago = document.createElement('label'); pago.className = 'fn-check-linha';
-    const pagoCk = document.createElement('input'); pagoCk.type = 'checkbox'; pagoCk.checked = true;
-    pago.append(pagoCk, document.createTextNode(' Já pago'));
+    const dataCampo = campoData('Data', hojeSP());
+    let nParcelas = 1;
+    let sincParc = false;
+    const parcBtn = document.createElement('button');
+    parcBtn.type = 'button';
+    parcBtn.className = 'fn-data-btn';
+    const parcMenu = document.createElement('ul');
+    parcMenu.className = 'mf-menu';
+    parcMenu.hidden = true;
+    const cada = campoDinheiro('parcela', 0, 'BRL', { travada: true });
+    cada.hidden = true;
+    const rotuloParc = () => {
+      const total = lerCampo(valor).cents;
+      const moedaParc = lerCampo(valor).moeda;
+      parcBtn.textContent = nParcelas <= 1 ? '1x · à vista' : nParcelas + 'x de ' + formatarCentavos(cadaParcela(total, nParcelas), moedaParc);
+    };
+    const desenharParcelas = () => {
+      const total = lerCampo(valor).cents;
+      const moedaParc = lerCampo(valor).moeda;
+      const itens: string[] = [];
+      for (let n = 1; n <= 48; n++) {
+        const txt = n === 1 ? '1x · à vista' : n + 'x de ' + formatarCentavos(cadaParcela(total, n), moedaParc);
+        itens.push('<li class="mf-opcao' + (n === nParcelas ? ' mf-ativa' : '') + '" role="option" data-n="' + n + '">' + txt + '</li>');
+      }
+      parcMenu.innerHTML = itens.join('');
+    };
+    let fecharParc = () => {};
+    parcBtn.addEventListener('click', () => {
+      if (!parcMenu.hidden) { fecharParc(); return; }
+      desenharParcelas();
+      fecharParc = abrirMenu(parcBtn, parcMenu);
+    });
+    parcMenu.addEventListener('click', (e) => {
+      const n = Number((e.target as HTMLElement).closest<HTMLElement>('[data-n]')?.dataset.n);
+      if (!n) return;
+      nParcelas = n;
+      sincParc = true;
+      if (n >= 2) definirCents(cada, cadaParcela(lerCampo(valor).cents, n));
+      sincParc = false;
+      rotuloParc();
+      fecharParc();
+      revisar();
+    });
+    cada.addEventListener('input', () => {
+      if (sincParc || nParcelas < 2) return;
+      sincParc = true;
+      definirCents(valor, totalDasParcelas(lerCampo(cada).cents, nParcelas));
+      sincParc = false;
+      rotuloParc();
+    });
     const botao = document.createElement('button'); botao.className = 'fn-adicionar';
-    form.append(pills, valor, descricao, catWrap, contaBox, data, parcelado, parcelas, pago, botao);
+    const avisoLanc = document.createElement('p'); avisoLanc.className = 'fn-campo-erro'; avisoLanc.hidden = true;
+    form.append(pills, valor, descricao, catWrap, contaBox, dataCampo, parcBtn, cada, avisoLanc, botao);
     const contaEscolhida = () => painel?.contas.find((c) => c.id === contaId) ?? null;
     const pintarConta = () => {
       const c = contaEscolhida();
       contaBtn.innerHTML = c ? `${logoConta(c, 22)}<span>${esc(c.name)}</span>` : '<span>Sem conta</span>';
-      hidratarLogos(contaBtn);
-      contaMenu.innerHTML = `<li data-id=""><span>Sem conta</span></li>` + (painel?.contas ?? []).map((c) => `<li data-id="${c.id}">${logoConta(c, 22)}<span>${esc(c.name)}</span></li>`).join('');
-      hidratarLogos(contaMenu);
+      aplicarLogos(contaBtn);
+      const todas = painel?.contas ?? [];
+      const normais = todas.filter((c2) => c2.kind !== 'cartao');
+      const cartoes = todas.filter((c2) => c2.kind === 'cartao');
+      const li = (c2: ContaFin) => `<li class="mf-opcao" role="option" data-id="${c2.id}">${logoConta(c2, 22)}<span>${esc(c2.name)}</span></li>`;
+      contaMenu.innerHTML = '<li class="mf-opcao" role="option" data-id=""><span>Sem conta</span></li>'
+        + (normais.length ? '<li class="mf-grupo">Contas</li>' + normais.map(li).join('') : '')
+        + (cartoes.length ? '<li class="mf-grupo">Cartões de crédito</li>' + cartoes.map(li).join('') : '');
+      aplicarLogos(contaMenu);
     };
-    contaBtn.addEventListener('click', () => { contaMenu.hidden = !contaMenu.hidden; });
+    let fecharConta = () => {};
+    contaBtn.addEventListener('click', () => {
+      if (!contaMenu.hidden) { fecharConta(); return; }
+      pintarConta();
+      fecharConta = abrirMenu(contaBtn, contaMenu);
+    });
     contaMenu.addEventListener('click', (e) => {
       const li = (e.target as HTMLElement).closest<HTMLElement>('[data-id]');
-      if (!li) return;
-      contaId = li.dataset.id ?? ''; contaMenu.hidden = true; pintarConta(); revisar();
+      if (!li || li.classList.contains('mf-grupo')) return;
+      contaId = li.dataset.id ?? '';
+      fecharConta();
+      pintarConta();
+      revisar();
     });
-    const foraConta = (e: PointerEvent) => {
-      if (!contaBox.isConnected) { document.removeEventListener('pointerdown', foraConta); return; }
-      if (!contaBox.contains(e.target as Node)) contaMenu.hidden = true;
-    };
-    document.addEventListener('pointerdown', foraConta);
     pintarConta();
     const doTipo = () => categorias.filter((c) => c.kind === kind && c.name);
+    let fecharCat = () => {};
     const pintarCats = () => {
       const q = catInput.value.trim().toLocaleLowerCase('pt-BR');
       const lista = doTipo().filter((c) => !q || c.name.toLocaleLowerCase('pt-BR').includes(q));
       const normal = normalizarCategoria(catInput.value);
       const ja = !!normal && doTipo().some((c) => c.name.toLocaleLowerCase('pt-BR') === normal.toLocaleLowerCase('pt-BR'));
-      const criar = catInput.value.trim() && !ja ? `<li data-criar="1">+ Criar "${esc(catInput.value.trim())}"</li>` : '';
-      catLista.innerHTML = lista.map((c) => `<li data-nome="${esc(c.name)}"><i class="fn-ponto" style="background:${esc(c.color || '#7fd8ff')}"></i><span>${esc(c.name)}</span></li>`).join('') + criar;
-      catLista.hidden = !lista.length && !criar;
+      const criar = catInput.value.trim() && !ja ? `<li class="mf-opcao" data-criar="1">+ Criar "${esc(catInput.value.trim())}"</li>` : '';
+      const miolo = lista.map((c) => `<li class="mf-opcao" data-nome="${esc(c.name)}"><i class="fn-ponto" style="background:${esc(c.color || '#7fd8ff')}"></i><span>${esc(c.name)}</span></li>`).join('') + criar;
+      catLista.innerHTML = miolo;
+      if (!miolo) { fecharCat(); return; }
+      if (catLista.hidden) fecharCat = abrirMenu(catInput, catLista);
     };
     const aceitar = async (bruto: string) => {
       const nomeCat = normalizarCategoria(bruto);
@@ -752,25 +846,35 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
       const li = (e.target as HTMLElement).closest<HTMLElement>('li');
       if (!li) return;
       if (li.dataset.criar) { void aceitar(catInput.value); return; }
-      if (li.dataset.nome) { catInput.value = li.dataset.nome; catLista.hidden = true; revisar(); }
+      if (li.dataset.nome) { catInput.value = li.dataset.nome; fecharCat(); revisar(); }
     });
     const revisar = () => {
       const conta = contaEscolhida();
       pills.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', (b as HTMLButtonElement).dataset.kind === kind ? 'true' : 'false'));
-      parcelado.hidden = !(kind === 'despesa' && conta?.kind === 'cartao');
-      parcelas.hidden = parcelado.hidden || !parceladoCk.checked;
-      pago.hidden = conta?.kind !== 'conta';
+      const mostraParc = kind === 'despesa' && conta?.kind === 'cartao';
+      parcBtn.hidden = !mostraParc;
+      if (!mostraParc) nParcelas = 1;
+      cada.hidden = !(mostraParc && nParcelas >= 2);
+      rotuloParc();
       botao.textContent = kind === 'receita' ? 'Lançar receita' : 'Lançar despesa';
       const cat = catInput.value.trim();
       const catOk = !cat || doTipo().some((c) => c.name.toLocaleLowerCase('pt-BR') === cat.toLocaleLowerCase('pt-BR'));
       botao.disabled = lerCampo(valor).cents <= 0 || !descricao.value.trim() || !catOk;
-      if (!parcelado.hidden && parceladoCk.checked && !parcelas.value) parcelas.value = '2';
     };
-    parceladoCk.addEventListener('change', revisar);
-    valor.addEventListener('input', revisar);
+    valor.addEventListener('input', () => {
+      if (sincParc) return;
+      if (nParcelas >= 2) {
+        sincParc = true;
+        definirCents(cada, cadaParcela(lerCampo(valor).cents, nParcelas));
+        sincParc = false;
+      }
+      rotuloParc();
+      revisar();
+    });
     descricao.addEventListener('input', revisar);
+    dataCampo.addEventListener('change', revisar);
     revisar();
-    const foto = () => `${kind}|${lerCampo(valor).cents}|${descricao.value}|${catInput.value}|${contaId}|${data.value}`;
+    const foto = () => `${kind}|${lerCampo(valor).cents}|${descricao.value}|${catInput.value}|${contaId}|${dataCampo.valor()}|${nParcelas}`;
     const inicial = foto();
     const modal = abrirModal({ titulo: 'Lançar', corpo: form, sujo: () => foto() !== inicial });
     form.addEventListener('submit', (e) => {
@@ -778,18 +882,33 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
       if (botao.disabled) return;
       const conta = contaEscolhida();
       const lido = lerCampo(valor);
-      void tentar(async () => {
-        await jarvis.financas.registrar({
-          kind, amount_cents: lido.cents, currency: lido.moeda, description: descricao.value.trim(),
-          category: catInput.value.trim() || null, account_id: contaId || null, occurred_on: data.value || hojeSP(),
-          paid: conta?.kind === 'cartao' ? false : conta?.kind === 'conta' ? pagoCk.checked : true,
-          parcelas: !parcelado.hidden && parceladoCk.checked ? Math.max(2, Number(parcelas.value) || 2) : 1,
-        });
-        if (mesDe(data.value || hojeSP()) !== mes) mes = mesDe(data.value || hojeSP());
-        modal.fechar();
-      });
+      const quando = dataCampo.valor() || hojeSP();
+      const textoBtn = botao.textContent;
+      botao.disabled = true;
+      botao.textContent = 'Salvando…';
+      void (async () => {
+        try {
+          await jarvis.financas.registrar({
+            kind, amount_cents: lido.cents, currency: lido.moeda, description: descricao.value.trim(),
+            category: catInput.value.trim() || null, account_id: contaId || null, occurred_on: quando,
+            paid: conta?.kind !== 'cartao',
+            parcelas: conta?.kind === 'cartao' ? nParcelas : 1,
+          });
+          if (mesDe(quando) !== mes) mes = mesDe(quando);
+          modal.fechar();
+          mostrarToast(kind === 'receita' ? 'Receita lançada' : 'Despesa lançada');
+          op.pulsar();
+          recarregar();
+        } catch (err) {
+          avisoLanc.textContent = erroHumano(err);
+          avisoLanc.hidden = false;
+          botao.textContent = textoBtn;
+          revisar();
+        }
+      })();
     });
   }
+
 
   function abrirEdicao(id: string) {
     const conta = painel?.contas.find((c) => c.id === id);
@@ -827,22 +946,32 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
   $<HTMLButtonElement>('.fn-ver-tudo').onclick = () => {
     const box = document.createElement('div');
     box.innerHTML = htmlLista(true);
-    hidratarLogos(box);
+    aplicarLogos(box);
     box.addEventListener('click', cliqueConta);
     abrirModal({ titulo: 'Contas e cartões', corpo: box });
   };
   raiz.addEventListener('click', (e) => {
     const alvo = e.target as HTMLElement;
+    if (alvo.closest('[data-vazio="conta"]')) { abrirFormaConta(null); return; }
+    if (alvo.closest('[data-vazio="lancar"]')) { abrirLancamento(); return; }
+    if (alvo.closest('[data-vazio="fixa"]')) { abrirFixa(); return; }
+    const orc = alvo.closest<HTMLElement>('[data-orc]');
+    if (orc?.dataset.orc) { abrirOrcamento(orc.dataset.orc, orc.dataset.nome ?? 'categoria', Number(orc.dataset.teto || 0)); return; }
     if (alvo.closest('.fn-ccs')) { cliqueConta(e); return; }
     const item = alvo.closest<HTMLElement>('.fn-linha');
     if (item) {
       const l = lancs.find((x) => x.id === item.dataset.id);
       if (!l) return;
       if (alvo.closest('.fn-check')) void tentar(() => jarvis.financas.marcarPago(l.id, !l.paid));
-      else if (alvo.closest('.fn-x') && confirm(`Apagar "${l.description}" (${formatarCentavos(l.amount_cents, l.currency ?? 'BRL')})? Dá para desfazer na conversa por 24 h.`)) {
-        void tentar(() => jarvis.financas.apagarLancamento(l.id));
+      else if (alvo.closest('.fn-x')) {
+        void (async () => {
+          const id = await jarvis.financas.apagarLancamento(l.id);
+          op.pulsar();
+          recarregar();
+          if (id) mostrarToast('Lançamento apagado', { acao: 'Desfazer', ms: 6000, aoClicar: () => { void tentar(() => jarvis.financas.desfazerRecibo(id)); } });
+        })().catch((e) => erro(erroHumano(e)));
+        return;
       }
-      return;
     }
     const v = alvo.closest<HTMLLIElement>('.fn-vencer li[data-id]');
     if (!v) return;
@@ -865,64 +994,175 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
   $<HTMLSelectElement>('.fn-filtro-tipo').onchange = (e) => { tipoFiltro = (e.target as HTMLSelectElement).value; desenharTabela(); };
   const filtroBtn = $<HTMLButtonElement>('.fn-filtro-conta');
   const filtroMenu = $<HTMLElement>('.fn-filtro-menu');
-  filtroBtn.onclick = () => { filtroMenu.hidden = !filtroMenu.hidden; filtroBtn.setAttribute('aria-expanded', filtroMenu.hidden ? 'false' : 'true'); };
+  let fecharFiltro = () => {};
+  filtroBtn.onclick = () => {
+    if (!filtroMenu.hidden) { fecharFiltro(); return; }
+    fecharFiltro = abrirMenu(filtroBtn, filtroMenu);
+  };
   filtroMenu.addEventListener('click', (e) => {
     const li = (e.target as HTMLElement).closest<HTMLElement>('[data-id]');
-    if (!li) return;
-    filtroConta = li.dataset.id ?? ''; filtroMenu.hidden = true; assinatura = ''; aplicar();
+    if (!li || li.classList.contains('mf-grupo')) return;
+    filtroConta = li.dataset.id ?? '';
+    fecharFiltro();
+    assinatura = '';
+    aplicar();
   });
-  document.addEventListener('pointerdown', (e) => { if (!filtroBtn.parentElement?.contains(e.target as Node)) filtroMenu.hidden = true; });
 
-  const ff = $<HTMLFormElement>('.fn-form-fixa');
-  const terminaEl = ff.elements.namedItem('termina') as HTMLInputElement;
-  const parcelasEl = ff.elements.namedItem('parcelas') as HTMLInputElement;
-  let sincronizandoFixa = false;
-  terminaEl.addEventListener('change', () => {
-    if (sincronizandoFixa || !/^\d{4}-\d{2}$/.test(terminaEl.value)) return;
-    const inicio = mesDe(hojeSP());
-    const [a1, m1] = inicio.split('-').map(Number) as [number, number];
-    const [a2, m2] = terminaEl.value.split('-').map(Number) as [number, number];
-    const total = a2 * 12 + m2 - (a1 * 12 + m1) + 1;
-    sincronizandoFixa = true;
-    parcelasEl.value = total >= 1 && total <= 480 ? String(total) : '';
-    sincronizandoFixa = false;
-  });
-  parcelasEl.addEventListener('input', () => {
-    if (sincronizandoFixa) return;
-    const n = Number(parcelasEl.value);
-    if (!Number.isInteger(n) || n < 1 || n > 480) return;
-    sincronizandoFixa = true;
-    terminaEl.value = mesDe(somarMeses(`${mesDe(hojeSP())}-01`, n - 1));
-    sincronizandoFixa = false;
-  });
-  ff.onsubmit = (e) => {
-    e.preventDefault();
-    const f = new FormData(ff);
-    const lido = lerCampo(fixaCampo);
-    if (lido.cents <= 0) return erro('Valor inválido. Ex.: 1.500,00');
-    const n = Number(f.get('parcelas'));
-    const termina = String(f.get('termina') ?? '');
-    let ends_on: string | null = null;
-    let total_installments: number | null = null;
-    if (Number.isInteger(n) && n >= 1 && n <= 480) {
-      total_installments = n;
-      ends_on = `${mesDe(somarMeses(`${mesDe(hojeSP())}-01`, n - 1))}-01`;
-    } else if (/^\d{4}-\d{2}$/.test(termina)) {
-      ends_on = `${termina}-01`;
-      const inicio = mesDe(hojeSP());
-      const [a1, m1] = inicio.split('-').map(Number) as [number, number];
-      const [a2, m2] = termina.split('-').map(Number) as [number, number];
-      const calc = a2 * 12 + m2 - (a1 * 12 + m1) + 1;
-      if (calc >= 1 && calc <= 480) total_installments = calc;
-    }
-    void tentar(async () => {
-      await jarvis.financas.salvarFixa({
-        description: String(f.get('description') ?? ''), amount_cents: lido.cents, day_of_month: Number(f.get('day_of_month')),
-        currency: lido.moeda, ends_on, total_installments,
-      });
-      ff.reset(); zerarCampo(fixaCampo); $<HTMLDetailsElement>('.fn-nova-fixa').open = false;
+  function abrirFixa() {
+    const form = document.createElement('form');
+    form.className = 'fn-form-conta';
+    form.autocomplete = 'off';
+    const descricao = document.createElement('input');
+    descricao.placeholder = 'Descrição'; descricao.maxLength = 200; descricao.required = true;
+    const valor = campoDinheiro('valor', 0, 'BRL');
+    const cat = document.createElement('input');
+    cat.placeholder = 'Categoria'; cat.maxLength = 30;
+    const contas = painel?.contas ?? [];
+    let contaId = '';
+    const contaBtn = document.createElement('button');
+    contaBtn.type = 'button'; contaBtn.className = 'fn-data-btn';
+    const contaMenu = document.createElement('ul');
+    contaMenu.className = 'mf-menu'; contaMenu.hidden = true;
+    const liConta = (c2: ContaFin) => `<li class="mf-opcao" role="option" data-id="${c2.id}">${esc(c2.name)}</li>`;
+    const pintarConta = () => {
+      const c = contas.find((x) => x.id === contaId);
+      contaBtn.textContent = c?.name ?? 'Sem conta';
+      const normais = contas.filter((c2) => c2.kind !== 'cartao');
+      const cartoes = contas.filter((c2) => c2.kind === 'cartao');
+      contaMenu.innerHTML = '<li class="mf-opcao" role="option" data-id="">Sem conta</li>'
+        + (normais.length ? '<li class="mf-grupo">Contas</li>' + normais.map(liConta).join('') : '')
+        + (cartoes.length ? '<li class="mf-grupo">Cartões de crédito</li>' + cartoes.map(liConta).join('') : '');
+    };
+    let fecharConta = () => {};
+    contaBtn.addEventListener('click', () => {
+      if (!contaMenu.hidden) { fecharConta(); return; }
+      pintarConta();
+      fecharConta = abrirMenu(contaBtn, contaMenu);
     });
-  };
+    contaMenu.addEventListener('click', (e) => {
+      const li = (e.target as HTMLElement).closest<HTMLElement>('[data-id]');
+      if (!li || li.classList.contains('mf-grupo')) return;
+      contaId = li.dataset.id ?? '';
+      fecharConta();
+      pintarConta();
+    });
+    pintarConta();
+    const primeiro = campoData('Primeiro vencimento', hojeSP());
+    const repetir = document.createElement('p');
+    repetir.className = 'fn-rotulo';
+    repetir.textContent = 'Repetir: mensal';
+    const modos = [
+      { id: 'nunca', nome: 'Nunca' },
+      { id: 'vezes', nome: 'Depois de N parcelas' },
+      { id: 'data', nome: 'Em uma data' },
+    ];
+    let modo = 'nunca';
+    const terminaBtn = document.createElement('button');
+    terminaBtn.type = 'button'; terminaBtn.className = 'fn-data-btn';
+    const terminaMenu = document.createElement('ul');
+    terminaMenu.className = 'mf-menu'; terminaMenu.hidden = true;
+    const vezes = document.createElement('input');
+    vezes.type = 'number'; vezes.min = '2'; vezes.max = '480'; vezes.placeholder = 'Número de parcelas'; vezes.hidden = true;
+    const fim = campoData('Termina em', hojeSP());
+    fim.hidden = true;
+    const pintarModo = () => { terminaBtn.textContent = 'Termina: ' + (modos.find((m) => m.id === modo)?.nome ?? 'Nunca'); };
+    let fecharModo = () => {};
+    terminaBtn.addEventListener('click', () => {
+      if (!terminaMenu.hidden) { fecharModo(); return; }
+      terminaMenu.innerHTML = modos.map((m) => `<li class="mf-opcao${m.id === modo ? ' mf-ativa' : ''}" role="option" data-modo="${m.id}">${m.nome}</li>`).join('');
+      fecharModo = abrirMenu(terminaBtn, terminaMenu);
+    });
+    terminaMenu.addEventListener('click', (e) => {
+      const id = (e.target as HTMLElement).closest<HTMLElement>('[data-modo]')?.dataset.modo;
+      if (!id) return;
+      modo = id;
+      vezes.hidden = modo !== 'vezes';
+      fim.hidden = modo !== 'data';
+      pintarModo();
+      fecharModo();
+    });
+    pintarModo();
+    const aviso = document.createElement('p'); aviso.className = 'fn-campo-erro'; aviso.hidden = true;
+    const salvar = document.createElement('button'); salvar.className = 'fn-salvar'; salvar.textContent = 'Salvar';
+    form.append(descricao, valor, cat, contaBtn, primeiro, repetir, terminaBtn, vezes, fim, aviso, salvar);
+    const modal = abrirModal({ titulo: 'Conta fixa', corpo: form, sujo: () => descricao.value.trim().length > 0 });
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const lido = lerCampo(valor);
+      if (lido.cents <= 0 || !descricao.value.trim()) {
+        aviso.textContent = 'Informe a descrição e o valor.'; aviso.hidden = false; return;
+      }
+      const inicio = primeiro.valor();
+      const dia = Number(inicio.slice(8, 10));
+      let ends_on: string | null = null;
+      let total_installments: number | null = null;
+      if (modo === 'vezes') {
+        const n = Number(vezes.value);
+        if (!Number.isInteger(n) || n < 2 || n > 480) {
+          aviso.textContent = 'Informe entre 2 e 480 parcelas.'; aviso.hidden = false; return;
+        }
+        total_installments = n;
+        ends_on = somarMeses(inicio, n - 1, dia);
+      } else if (modo === 'data') {
+        ends_on = fim.valor();
+        if (ends_on < inicio) {
+          aviso.textContent = 'A data final fica depois do primeiro vencimento.'; aviso.hidden = false; return;
+        }
+      }
+      const texto = salvar.textContent ?? 'Salvar';
+      salvar.disabled = true; salvar.textContent = 'Salvando…';
+      void (async () => {
+        try {
+          await jarvis.financas.salvarFixa({
+            description: descricao.value.trim(), amount_cents: lido.cents, day_of_month: dia,
+            currency: lido.moeda, category: cat.value.trim() || 'Contas',
+            account_id: contaId || null, ends_on, total_installments, starts_on: inicio,
+          });
+          modal.fechar();
+          mostrarToast('Conta fixa salva');
+          op.pulsar();
+          recarregar();
+        } catch (err) {
+          aviso.textContent = erroHumano(err);
+          aviso.hidden = false;
+          salvar.disabled = false;
+          salvar.textContent = texto;
+        }
+      })();
+    });
+  }
+
+  function abrirOrcamento(id: string, nome: string, atual: number) {
+    const form = document.createElement('form');
+    form.className = 'fn-form-conta';
+    const valor = campoDinheiro('orçamento', atual, 'BRL', { travada: true });
+    const aviso = document.createElement('p'); aviso.className = 'fn-campo-erro'; aviso.hidden = true;
+    const salvar = document.createElement('button'); salvar.className = 'fn-salvar'; salvar.textContent = 'Salvar';
+    const tirar = document.createElement('button');
+    tirar.type = 'button'; tirar.className = 'fn-apagar'; tirar.textContent = 'Tirar orçamento'; tirar.hidden = atual <= 0;
+    form.append(valor, aviso, salvar, tirar);
+    const modal = abrirModal({ titulo: 'Orçamento de ' + nome, corpo: form });
+    const gravar = (cents: number | null) => {
+      salvar.disabled = true; tirar.disabled = true; salvar.textContent = 'Salvando…';
+      void (async () => {
+        try {
+          await jarvis.financas.salvarOrcamento(id, cents);
+          modal.fechar();
+          mostrarToast('Orçamento salvo');
+          op.pulsar();
+          recarregar();
+        } catch (err) {
+          aviso.textContent = erroHumano(err); aviso.hidden = false;
+          salvar.disabled = false; tirar.disabled = false; salvar.textContent = 'Salvar';
+        }
+      })();
+    };
+    form.addEventListener('submit', (e) => { e.preventDefault(); gravar(lerCampo(valor).cents || null); });
+    tirar.addEventListener('click', () => gravar(null));
+  }
+
+  $<HTMLButtonElement>('.fn-nova-fixa').onclick = () => abrirFixa();
+
   recarregar();
   return { recarregar };
 }

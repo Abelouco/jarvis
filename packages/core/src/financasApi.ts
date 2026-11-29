@@ -15,7 +15,7 @@ export type Fixa = FixaFin & { created_at: string };
 
 const CAMPOS_L = 'id, kind, amount_cents, account_id, to_account_id, occurred_on, paid, due_on, category, description, recurring_id, installment_group, installment_no, installment_total, currency';
 const CAMPOS_C = 'id, name, kind, opening_balance_cents, closing_day, due_day, credit_limit_cents, color, currency, brand, bank_id';
-const CAMPOS_F = 'id, description, kind, amount_cents, day_of_month, active, until, account_id, category, created_at, ends_on, total_installments, currency';
+const CAMPOS_F = 'id, description, kind, amount_cents, day_of_month, active, until, account_id, category, created_at, ends_on, total_installments, currency, starts_on';
 
 export interface NovoLancamento {
   kind: 'despesa' | 'receita';
@@ -35,6 +35,7 @@ export interface CategoriaFin {
   name: string;
   kind: 'despesa' | 'receita';
   color: string | null;
+  monthly_budget_cents?: number | null;
 }
 
 export const CATEGORIAS_PADRAO: { name: string; kind: CategoriaFin['kind']; color: string }[] = [
@@ -68,14 +69,15 @@ export function criarFinancas(sb: SupabaseClient, hoje: () => string) {
     if (e) throw new Error(e.message);
   };
   const recibo = async (action: string, tabela: string, antes: { id: string } | null, depois: { id: string } | null) => {
-    await sb.from('undo_receipts').insert({ action, entity_type: tabela, entity_id: (depois ?? antes)?.id, before: antes, after: depois });
+    const { data } = await sb.from('undo_receipts').insert({ action, entity_type: tabela, entity_id: (depois ?? antes)?.id, before: antes, after: depois }).select('id').single();
+    return (data as { id: string } | null)?.id ?? null;
   };
   const mudar = async (tabela: string, id: string, m: Record<string, unknown>, acao: string) => {
     const { data: antes, error: e1 } = await sb.from(tabela).select('*').eq('id', id).single();
     falhou(e1);
     const { data, error } = await sb.from(tabela).update(m).eq('id', id).select('*').single();
     falhou(error);
-    await recibo(acao, tabela, antes, data);
+    return recibo(acao, tabela, antes, data);
   };
 
   const api = {
@@ -86,9 +88,15 @@ export function criarFinancas(sb: SupabaseClient, hoje: () => string) {
     },
 
     async fixas(): Promise<Fixa[]> {
-      const { data, error } = await sb.from('fin_recurring').select(CAMPOS_F).is('deleted_at', null).order('day_of_month');
+      const pedir = (campos: string) => sb.from('fin_recurring').select(campos).is('deleted_at', null).order('day_of_month');
+      let { data, error } = await pedir(CAMPOS_F);
+      if (error && /starts_on|schema cache|Could not find/i.test(error.message)) {
+        const deNovo = await pedir(CAMPOS_F.replace(', starts_on', ''));
+        data = deNovo.data;
+        error = deNovo.error;
+      }
       falhou(error);
-      return (data ?? []) as Fixa[];
+      return (data ?? []) as unknown as Fixa[];
     },
 
     async lancamentos(de?: string, ate?: string): Promise<Lancamento[]> {
@@ -152,7 +160,22 @@ export function criarFinancas(sb: SupabaseClient, hoje: () => string) {
     },
 
     async apagarLancamento(id: string) {
-      await mudar('fin_transactions', id, { deleted_at: new Date().toISOString() }, 'financas_apagar');
+      return mudar('fin_transactions', id, { deleted_at: new Date().toISOString() }, 'financas_apagar');
+    },
+
+    /** Volta o lançamento usando o recibo gravado na exclusão e marca o recibo como desfeito. */
+    async desfazerRecibo(reciboId: string) {
+      const { data: r, error } = await sb.from('undo_receipts').select('*').eq('id', reciboId).is('undone_at', null).maybeSingle();
+      falhou(error);
+      if (!r) throw new Error('Não há o que desfazer.');
+      const antes = r.before as Record<string, unknown> | null;
+      const mudanca = antes
+        ? Object.fromEntries(Object.entries(antes).filter(([k]) => !['id', 'user_id', 'created_at', 'updated_at'].includes(k)))
+        : { deleted_at: new Date().toISOString() };
+      const { error: e2 } = await sb.from(r.entity_type as 'fin_transactions').update(mudanca).eq('id', r.entity_id);
+      falhou(e2);
+      const { error: e3 } = await sb.from('undo_receipts').update({ undone_at: new Date().toISOString() }).eq('id', r.id);
+      falhou(e3);
     },
 
     async salvarConta(c: {
@@ -187,21 +210,34 @@ export function criarFinancas(sb: SupabaseClient, hoje: () => string) {
     async salvarFixa(f: {
       description: string; amount_cents: number; day_of_month: number; kind?: 'despesa' | 'receita';
       account_id?: string | null; category?: string | null; currency?: string | null;
-      ends_on?: string | null; total_installments?: number | null;
+      ends_on?: string | null; total_installments?: number | null; starts_on?: string | null;
     }) {
-      const { data, error } = await sb.from('fin_recurring').insert({
+      const linha: Record<string, unknown> = {
         description: f.description.trim().slice(0, 200), amount_cents: f.amount_cents, day_of_month: f.day_of_month,
         kind: f.kind ?? 'despesa', account_id: f.account_id ?? null, category: f.category?.trim() || 'Contas',
         currency: moedaFin(f.currency), ends_on: f.ends_on ?? null, total_installments: f.total_installments ?? null,
-      }).select(CAMPOS_F).single();
+      };
+      if (f.starts_on) linha.starts_on = f.starts_on;
+      const { data, error } = await sb.from('fin_recurring').insert(linha).select(CAMPOS_F).single();
       falhou(error);
       await recibo('financas_registrar_fixa', 'fin_recurring', null, data as Fixa);
     },
 
     async categorias(): Promise<CategoriaFin[]> {
-      const { data, error } = await sb.from('fin_categories').select('id, name, kind, color').is('deleted_at', null).order('name');
+      const pedir = (campos: string) => sb.from('fin_categories').select(campos).is('deleted_at', null).order('name');
+      let { data, error } = await pedir('id, name, kind, color, monthly_budget_cents');
+      if (error && /monthly_budget_cents|schema cache|Could not find/i.test(error.message)) {
+        const deNovo = await pedir('id, name, kind, color');
+        data = deNovo.data;
+        error = deNovo.error;
+      }
       falhou(error);
-      return (data ?? []) as CategoriaFin[];
+      return (data ?? []) as unknown as CategoriaFin[];
+    },
+
+    async salvarOrcamento(id: string, monthly_budget_cents: number | null) {
+      const teto = monthly_budget_cents && monthly_budget_cents > 0 ? Math.round(monthly_budget_cents) : null;
+      await mudar('fin_categories', id, { monthly_budget_cents: teto }, 'financas_definir_orcamento');
     },
 
     /** Primeira abertura: sem nenhuma categoria, grava as 7. Sem a tabela, devolve as 7 na memória. */

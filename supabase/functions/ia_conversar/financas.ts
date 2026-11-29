@@ -38,10 +38,10 @@ function dinheiro(cents: number, moeda?: string | null): string {
   return txt.replace('R$', simbolo[moeda] ?? moeda);
 }
 
-function fimDaFixa(a: Record<string, unknown>, hoje: string): { ends_on: string | null; total_installments: number | null } {
+function fimDaFixa(a: Record<string, unknown>, hoje: string, inicioIso?: string | null): { ends_on: string | null; total_installments: number | null } {
   const bruto = Number(a.parcelas);
   const termina = typeof a.termina_em === 'string' && /^\d{4}-\d{2}$/.test(a.termina_em) ? a.termina_em : null;
-  const inicio = mesDe(hoje);
+  const inicio = inicioIso ? mesDe(inicioIso) : mesDe(hoje);
   if (Number.isInteger(bruto) && bruto >= 1 && bruto <= 480) {
     const ultimo = mesDe(somarMeses(inicio + '-01', bruto - 1));
     return { ends_on: ultimo + '-01', total_installments: bruto };
@@ -67,8 +67,10 @@ async function contas(sb: SupabaseClient): Promise<ContaFin[]> {
   return (data ?? []) as ContaFin[];
 }
 async function fixas(sb: SupabaseClient): Promise<(FixaFin & { created_at: string })[]> {
-  const { data } = await sb.from('fin_recurring').select('id, description, kind, amount_cents, day_of_month, active, until, account_id, category, created_at, ends_on, total_installments, currency')
-    .is('deleted_at', null).order('day_of_month');
+  const campos = 'id, description, kind, amount_cents, day_of_month, active, until, account_id, category, created_at, ends_on, total_installments, currency, starts_on';
+  const pedir = (c: string) => sb.from('fin_recurring').select(c).is('deleted_at', null).order('day_of_month');
+  let { data, error } = await pedir(campos);
+  if (error && /starts_on|schema cache|Could not find/i.test(error.message)) ({ data } = await pedir(campos.replace(', starts_on', '')));
   return (data ?? []) as (FixaFin & { created_at: string })[];
 }
 async function lancamentos(sb: SupabaseClient, de?: string, ate?: string): Promise<Lanc[]> {
@@ -220,7 +222,8 @@ registrar({
 financas_salvar_conta_ou_cartao {nome, tipo?: "conta"|"cartao"|"carteira", saldo_inicial?: VALOR, fatura_aberta?: VALOR, fechamento?: dia, vencimento?: dia, limite?: VALOR, bandeira?: "visa"|"mastercard"|"elo"|"amex"|"hipercard"|"diners"|"discover"|"jcb"|"outra", moeda?: "BRL"|"USD"|"EUR"|"GBP"|"JPY"|"CAD"|"AUD"|"CHF"|"ARS"|"CNY"}
 financas_registrar_lancamento {tipo: "despesa"|"receita", valor: VALOR, descricao, categoria?, conta?: "nome da conta ou cartão", QUANDO?, pago?: false, parcelas?: número, moeda?: "BRL"|"USD"|"EUR"}
 financas_registrar_transferencia {valor: VALOR, de: "conta", para: "conta", QUANDO?}
-financas_registrar_fixa {descricao, valor: VALOR, dia_mes: número, tipo?: "despesa"|"receita", conta?, categoria?, ate?: "AAAA-MM-DD", termina_em?: "AAAA-MM", parcelas?: número, moeda?: "BRL"|"USD"|"EUR"}   (conta fixa: todo mês; se já existe com esse nome, muda. parcelas ou termina_em dão fim)
+financas_registrar_fixa {descricao, valor: VALOR, dia_mes: número, tipo?: "despesa"|"receita", conta?, categoria?, ate?: "AAAA-MM-DD", termina_em?: "AAAA-MM", parcelas?: número, primeiro_vencimento?: "AAAA-MM-DD", moeda?: "BRL"|"USD"|"EUR"}   (conta fixa: todo mês; se já existe com esse nome, muda. parcelas ou termina_em dão fim. primeiro_vencimento é a data da primeira; sem ela, o próximo dia_mes)
+financas_definir_orcamento {categoria, valor: VALOR}   (teto mensal da categoria, ex.: 800 em Mercado)
 financas_marcar_pago {refs?: ["descrição", ...], fatura?: "nome do cartão", conta?: "de onde saiu o dinheiro"}
 financas_corrigir_lancamento {ref: "descrição", valor?: VALOR, descricao?, categoria?, conta?, QUANDO?}
 financas_apagar {refs: ["descrição do lançamento ou da conta fixa", ...]}
@@ -233,7 +236,8 @@ VALOR = o valor como o dono falou, ex.: "45,90", "1.200", "mil e duzentos" -> "1
     '- FINANÇAS: "gastei 45 no mercado" -> financas_registrar_lancamento {tipo:"despesa", valor:"45", descricao:"Mercado", categoria:"Mercado"}. "recebi o salário de 5 mil" -> receita. Descrição curta com maiúscula; categoria de 1 palavra quando der (Mercado, Transporte, Moradia, Lazer, Saúde, Contas, Salário...). Não invente conta: só passe conta se o dono disser.',
     '- "no cartão X"/"no crédito do X" = conta:"X". "em 3x"/"parcelado em 3" = parcelas:3. "vou pagar dia 10"/"boleto pra dia 10" = pago:false com o dia em QUANDO. "limite de 5 mil" no cartão = limite:"5000". "cartão X com fatura de 500" = financas_salvar_conta_ou_cartao {nome:"X", tipo:"cartao", fatura_aberta:"500"}. "bandeira Visa" = bandeira:"visa".',
     '- "dólares" ou "US$" = moeda:"USD". "euros" ou "€" = moeda:"EUR". Conta (tipo conta, não cartão nem carteira): o nome tem de ser um banco conhecido (Nubank, RecargaPay, Itaú...). Se a ferramenta recusar, repita o erro para o dono.',
-    '- "financiamento de 900 por mês em 48 vezes" = financas_registrar_fixa {descricao, valor:"900", dia_mes, parcelas:48}. termina_em ("AAAA-MM") quando o dono diz o último mês.',
+    '- "financiamento de 900 por mês em 48 vezes" = financas_registrar_fixa {descricao, valor:"900", dia_mes, parcelas:48}. termina_em ("AAAA-MM") quando o dono diz o último mês. "primeira em 25/12" = primeiro_vencimento nessa data; sem ela, a primeira é o próximo dia_mes (se o dia de hoje já chegou, no mês que vem).',
+    '- "põe orçamento de 800 em Mercado"/"limite de 800 para mercado" = financas_definir_orcamento {categoria:"Mercado", valor:"800"}.',
     '- "todo mês"/"conta fixa"/"mensalidade" = financas_registrar_fixa com dia_mes. "paguei a luz"/"paguei o aluguel" = financas_marcar_pago {refs:["luz"]}. "paguei a fatura do Nubank" = financas_marcar_pago {fatura:"Nubank"}.',
     '- "quanto gastei esse mês?"/"como estão minhas finanças?" -> financas_ver_mes. "quanto tenho?"/"saldo" -> financas_ver_saldos. "quanto gastei com Uber?" -> financas_ver_lancamentos {termo:"Uber"}.',
   ],
@@ -394,7 +398,12 @@ VALOR = o valor como o dono falou, ex.: "45,90", "1.200", "mil e duzentos" -> "1
           if (catF.nome) m.category = catF.nome;
         }
         if (typeof a.ate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(a.ate)) m.until = a.ate;
-        const fim = fimDaFixa(a, ctx.hoje);
+
+        if (typeof a.primeiro_vencimento === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(a.primeiro_vencimento)) {
+          m.starts_on = a.primeiro_vencimento;
+          if (!diaOk) m.day_of_month = Number(a.primeiro_vencimento.slice(8, 10));
+        }
+        const fim = fimDaFixa(a, ctx.hoje, typeof m.starts_on === 'string' ? m.starts_on : existe.starts_on);
         if (fim.ends_on) { m.ends_on = fim.ends_on; m.total_installments = fim.total_installments; }
         const moedaFixa = moedaDe(a.moeda);
         if (moedaFixa) m.currency = moedaFixa;
@@ -412,12 +421,20 @@ VALOR = o valor como o dono falou, ex.: "45,90", "1.200", "mil e duzentos" -> "1
         if (catF.erro) return erro('financas_registrar_fixa', catF.erro);
         catNova = catF.nome;
       }
-      const { data, error } = await ctx.sb.from('fin_recurring').insert({
-        description: descricao, kind: a.tipo === 'receita' ? 'receita' : 'despesa', amount_cents: valor, day_of_month: dia,
+      const primeiro = typeof a.primeiro_vencimento === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(a.primeiro_vencimento)
+        ? a.primeiro_vencimento
+        : somarMeses(ctx.hoje.slice(0, 8) + '01', Number(ctx.hoje.slice(8, 10)) >= dia ? 1 : 0, dia);
+      const linha = {
+        description: descricao, kind: a.tipo === 'receita' ? 'receita' : 'despesa', amount_cents: valor, day_of_month: Number(primeiro.slice(8, 10)),
         account_id: conta?.id ?? null, category: catNova ?? 'Contas',
         until: typeof a.ate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(a.ate) ? a.ate : null,
-        currency: moedaDe(a.moeda) ?? 'BRL', ...fimDaFixa(a, ctx.hoje),
-      }).select('*').single();
+        currency: moedaDe(a.moeda) ?? 'BRL', starts_on: primeiro, ...fimDaFixa(a, ctx.hoje, primeiro),
+      };
+      let { data, error } = await ctx.sb.from('fin_recurring').insert(linha).select('*').single();
+      if (error && /starts_on|schema cache|Could not find/i.test(error.message)) {
+        const { starts_on: _ignorado, ...sem } = linha;
+        ({ data, error } = await ctx.sb.from('fin_recurring').insert(sem).select('*').single());
+      }
       if (error) return erro('financas_registrar_fixa', `Não consegui criar (${error.message}).`);
       await recibo(ctx.sb, 'financas_registrar_fixa', null, data, 'fin_recurring');
       return ok('financas_registrar_fixa', `fixa "${descricao}"`,
@@ -602,6 +619,22 @@ VALOR = o valor como o dono falou, ex.: "45,90", "1.200", "mil e duzentos" -> "1
         { total, vencimento: p.vencimento }, ls.map((l) => l.id));
     },
 
+
+    async financas_definir_orcamento(ctx, a) {
+      const valor = centavos(a.valor);
+      if (!valor || valor <= 0) return erro('financas_definir_orcamento', 'Qual é o valor do orçamento? Ex.: 800');
+      const cat = await resolverCategoria(ctx, a.categoria, 'despesa');
+      if (cat.erro) return erro('financas_definir_orcamento', cat.erro);
+      if (!cat.nome) return erro('financas_definir_orcamento', 'De qual categoria?');
+      const { data, error } = await ctx.sb.from('fin_categories').select('id, name').eq('kind', 'despesa').is('deleted_at', null);
+      if (error) return erro('financas_definir_orcamento', 'Não consegui ler as categorias.');
+      const existe = (data ?? []).find((c: { id: string; name: string }) => c.name.toLocaleLowerCase('pt-BR') === cat.nome!.toLocaleLowerCase('pt-BR'));
+      if (!existe) return erro('financas_definir_orcamento', 'Não achei a categoria **' + cat.nome + '**.');
+      const nova = await mudar(ctx, 'fin_categories', existe, { monthly_budget_cents: valor }, 'financas_definir_orcamento');
+      if (!nova) return erro('financas_definir_orcamento', 'Não consegui salvar o orçamento. A migração do orçamento ainda não foi aplicada.');
+      return ok('financas_definir_orcamento', 'orçamento ' + cat.nome + ' ' + reais(valor),
+        'Orçamento de **' + cat.nome + '**: ' + reais(valor) + ' por mês. Se mudar de ideia, diga "desfaz".', {}, [existe.id]);
+    },
     async financas_ver_lancamentos(ctx, a) {
       const mes = a.mes ? mesPedido(a, ctx.hoje) : null;
       const de = mes ? `${mes}-01` : somarMeses(ctx.hoje, -3);

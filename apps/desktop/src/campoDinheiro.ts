@@ -1,6 +1,7 @@
 // Campo de dinheiro: menu de moeda com bandeira SVG e digitação da direita para a esquerda.
 // O valor real fica em data-cents (a menor unidade: centavos no real, ienes no iene). Sem câmbio.
 // Bandeiras: flag-icons (MIT), só os 10 SVGs em assets/paises. O Windows não desenha emoji de bandeira.
+import { abrirMenu, teclaDoMenu } from './menuFlutuante';
 
 export interface Moeda {
   id: string;
@@ -90,7 +91,7 @@ export function interpretarColado(texto: string, moeda: string): number | null {
 
 const TETO = 10 ** 12;
 
-type Campo = HTMLElement & { definirMoeda?: (m: string) => void; zerar?: () => void };
+type Campo = HTMLElement & { definirMoeda?: (m: string) => void; definirCents?: (n: number) => void; zerar?: () => void };
 
 /** Seletor de moeda à esquerda e o valor sempre formatado. `travada` esconde o seletor (cartão, só real). */
 export function campoDinheiro(nome: string, valorCents: number, moeda: string, op?: { travada?: boolean; grande?: boolean }): HTMLElement {
@@ -130,25 +131,26 @@ export function campoDinheiro(nome: string, valorCents: number, moeda: string, o
     lista.hidden = true;
     lista.setAttribute('role', 'listbox');
     lista.innerHTML = MOEDAS.map((m) =>
-      `<li role="option" data-id="${m.id}"><img class="fn-pais" alt="" src="${BANDEIRA[m.pais]}" /><span>${m.nome}</span></li>`,
+      `<li class="mf-opcao" role="option" data-id="${m.id}"><img class="fn-pais" alt="" src="${BANDEIRA[m.pais]}" /><span>${m.nome}</span></li>`,
     ).join('');
 
     const marcar = () => {
       Array.from(lista.children).forEach((li, i) => li.classList.toggle('fn-moeda-ativa', i === indice));
       lista.children[indice]?.scrollIntoView({ block: 'nearest' });
     };
+    let fecharMenu = () => {};
     const abrir = () => {
-      aberto = true;
-      lista.hidden = false;
-      btn.setAttribute('aria-expanded', 'true');
+      if (aberto) return;
       indice = Math.max(0, MOEDAS.findIndex((m) => m.id === codigo));
       marcar();
+      fecharMenu = abrirMenu(btn, lista, () => {
+        aberto = false;
+        btn.setAttribute('aria-expanded', 'false');
+      });
+      aberto = true;
+      btn.setAttribute('aria-expanded', 'true');
     };
-    const fechar = () => {
-      aberto = false;
-      lista.hidden = true;
-      btn.setAttribute('aria-expanded', 'false');
-    };
+    const fechar = () => { fecharMenu(); };
     const escolher = (id: string) => {
       const proxima = moedaValida(id);
       if (proxima !== codigo) {
@@ -164,32 +166,17 @@ export function campoDinheiro(nome: string, valorCents: number, moeda: string, o
 
     btn.addEventListener('click', () => (aberto ? fechar() : abrir()));
     btn.addEventListener('keydown', (e) => {
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault();
-        if (!aberto) abrir();
-        indice = (indice + (e.key === 'ArrowDown' ? 1 : MOEDAS.length - 1)) % MOEDAS.length;
-        marcar();
-      } else if (e.key === 'Enter' && aberto) {
-        e.preventDefault();
-        escolher(MOEDAS[indice]!.id);
-      } else if (e.key === 'Escape' && aberto) {
-        e.preventDefault();
-        e.stopPropagation();
-        fechar();
-      }
+      if (!aberto && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      if (!aberto) abrir();
+      const r = teclaDoMenu(e, indice, MOEDAS.length);
+      if (typeof r === 'number') { indice = r; marcar(); }
+      else if (r === 'escolher') escolher(MOEDAS[indice]!.id);
+      else if (r === 'fechar') fechar();
     });
     lista.addEventListener('click', (e) => {
       const li = (e.target as HTMLElement).closest<HTMLElement>('[data-id]');
       if (li?.dataset.id) escolher(li.dataset.id);
     });
-    const fora = (e: PointerEvent) => {
-      if (!box.isConnected) {
-        document.removeEventListener('pointerdown', fora);
-        return;
-      }
-      if (aberto && !box.contains(e.target as Node)) fechar();
-    };
-    document.addEventListener('pointerdown', fora);
     pintarBotao(btn);
     box.append(btn, lista);
   }
@@ -223,6 +210,11 @@ export function campoDinheiro(nome: string, valorCents: number, moeda: string, o
   });
   input.addEventListener('input', () => pintar());
 
+  box.definirCents = (valor: number) => {
+    cents = Math.max(0, Math.round(valor) || 0);
+    pintar();
+    box.dispatchEvent(new Event('input'));
+  };
   box.definirMoeda = (m: string) => {
     if (op?.travada) return;
     const btn = box.querySelector<HTMLButtonElement>('.fn-moeda-btn');
@@ -252,6 +244,10 @@ export function lerCampo(campo: HTMLElement): { cents: number; moeda: string } {
 /** Troca a moeda do campo sem perder o valor (a mesma quantia, noutra unidade de exibição). */
 export function definirMoeda(campo: HTMLElement, moeda: string): void {
   (campo as Campo).definirMoeda?.(moeda);
+}
+
+export function definirCents(campo: HTMLElement, cents: number): void {
+  (campo as Campo).definirCents?.(cents);
 }
 
 /** Volta o campo para zero na moeda real. */
