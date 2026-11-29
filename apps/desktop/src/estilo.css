@@ -1030,7 +1030,7 @@ tr.md-destaque > td { background: rgba(var(--rgb-ciano-forte), 0.08); }
 .fn-tabela { display: flex; flex-direction: column; gap: 12px; }
 .fn-dia { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; color: var(--texto-2); font-size: 12px; }
 .fn-linha {
-  display: grid; grid-template-columns: 28px minmax(0, 1fr) auto auto auto; gap: 8px; align-items: center;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center;
   padding: 8px 0; border-bottom: 1px solid var(--borda);
 }
 .fn-icone {

@@ -368,7 +368,7 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
         const aberto = !l.paid && l.kind !== 'transferencia';
         const agendado = aberto && conta?.kind !== 'cartao' && l.occurred_on > hojeSP();
         return `<div class="fn-linha fn-${l.kind}${aberto ? ' fn-aberto' : ''}" data-id="${l.id}">
-          <div class="fn-desc"><strong>${esc(l.description)}${parcela}${agendado ? ' <small>agendado</small>' : ''}</strong><span class="fn-onde">${conta ? logoConta(conta, 16) : ''}${esc(onde)}</span></div>
+          <div class="fn-desc"><strong>${esc(l.description)}${parcela}${agendado ? ' <small>agendado</small>' : ''}</strong><span class="fn-onde">${esc(onde)}</span></div>
           <span class="fn-valor fn-moeda">${sinal}${formatarCentavos(l.amount_cents, l.currency ?? 'BRL')}</span>
           <button type="button" class="fn-x" title="Apagar">×</button>
         </div>`;
