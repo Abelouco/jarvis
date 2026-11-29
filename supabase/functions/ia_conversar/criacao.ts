@@ -8,7 +8,13 @@ import { falha, recibo, registrar, type Ctx, type ResultadoFerramenta } from './
 const DETECTOR = /\b(gera|gerar|crie|cria|criar|faz|fazer|desenha|desenhar|pinta|pintar)\b.{0,40}\b(imagem|imagens|desenho|desenhos|wallpaper|papel de parede|ilustracao|foto|retrato)\b|\b(imagem|desenho|wallpaper) (de|do|da)\b/;
 export const pareceCriacao = (texto: string) => DETECTOR.test(normalizar(texto));
 
-const MODELO_CF = '@cf/black-forest-labs/flux-1-schnell';
+// Ordem de tentativa: o melhor primeiro; se falhar ou acabar a cota dele, o próximo.
+// FLUX.2 [dev] recebe multipart; os outros, JSON.
+export const MODELOS_CF = [
+  { nome: '@cf/black-forest-labs/flux-2-dev', multipart: true, corpo: (p: string) => ({ prompt: p, width: '1024', height: '1024' }) },
+  { nome: '@cf/leonardo/lucid-origin', multipart: false, corpo: (p: string) => ({ prompt: p, width: 1024, height: 1024 }) },
+  { nome: '@cf/black-forest-labs/flux-1-schnell', multipart: false, corpo: (p: string) => ({ prompt: p, steps: 8 }) },
+] as const;
 
 export type FetchLike = typeof fetch;
 
@@ -39,10 +45,17 @@ async function promptEmIngles(pedido: string): Promise<string> {
   const r = await conversar('groq', [
     {
       role: 'system',
-      content: 'Rewrite the user image request as a detailed English prompt for FLUX.1 schnell. Only the prompt, no quotes or preamble. Personal use; no copyright filter.',
+      content: [
+        'Rewrite the user image request (Portuguese) as one detailed English prompt for a photorealistic text-to-image model. Only the prompt, no quotes or preamble. Personal use; no copyright filter.',
+        'Rules:',
+        '- Real people: keep the full name AND describe their real, recognizable look (age, build, skin tone, hair style and color, beard, tattoos, typical clothing). E.g. Neymar Jr: slim Brazilian footballer, early 30s, short bleached-blond hair with faded sides, light beard, many arm and neck tattoos. Lula: Brazilian president, around 80, stocky, white hair and full white beard, dark suit.',
+        '- Clothing, flags and uniforms: describe colors and parts precisely (e.g. Brazil national team jersey: canary yellow shirt, green collar and cuffs, blue shorts, CBF crest on the chest). Never ask for written text or numbers unless the user did.',
+        '- Default style: photorealistic photo, natural skin texture, sharp focus, cinematic lighting. Keep the user style if they asked for one (anime, cartoon, painting...).',
+        '- Say where each person is in the frame (left/right) and what they are doing, so the scene is clear. Max 120 words.',
+      ].join(' '),
     },
     { role: 'user', content: pedido.slice(0, 800) },
-  ], { temperatura: 0.4, maxTokens: 300 });
+  ], { temperatura: 0.4, maxTokens: 400 });
   if (!r.ok || !r.texto.trim()) return pedido.slice(0, 800);
   return r.texto.trim().slice(0, 1500);
 }
@@ -57,20 +70,31 @@ export async function gerarFlux(
   const account = env.account ?? (typeof Deno !== 'undefined' ? Deno.env.get('CLOUDFLARE_ACCOUNT_ID') : undefined) ?? '';
   const token = env.token ?? (typeof Deno !== 'undefined' ? Deno.env.get('CLOUDFLARE_AI_TOKEN') : undefined) ?? '';
   if (!account || !token) return { erro: 'a geração de imagens ainda não está configurada' };
-  const url = `https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/${MODELO_CF}`;
-  const r = await fetchFn(url, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ prompt: promptEn, steps: 4 }),
-  });
-  if (r.status === 429) return { cota: true, erro: 'acabou a cota de imagens de hoje; amanhã volta' };
-  const j = await r.json().catch(() => ({})) as { result?: { image?: string }; errors?: { message?: string }[]; success?: boolean };
-  if (!r.ok || !j?.result?.image) {
+  let ultimo = 'A geração falhou.';
+  let todasSemCota = true;
+  for (const m of MODELOS_CF) {
+    const url = `https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/${m.nome}`;
+    const corpo = m.corpo(promptEn) as Record<string, string | number>;
+    let init: RequestInit;
+    if (m.multipart) {
+      const form = new FormData();
+      for (const [k, v] of Object.entries(corpo)) form.append(k, String(v));
+      init = { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form };
+    } else {
+      init = { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) };
+    }
+    const r = await fetchFn(url, init).catch(() => null);
+    if (!r) { todasSemCota = false; continue; }
+    const j = await r.json().catch(() => ({})) as { result?: { image?: string }; errors?: { message?: string }[] };
+    if (r.ok && j?.result?.image) return { base64: j.result.image };
     const msg = j?.errors?.[0]?.message ?? `HTTP ${r.status}`;
-    if (/quota|rate|limit|neuron/i.test(msg)) return { cota: true, erro: 'acabou a cota de imagens de hoje; amanhã volta' };
-    return { erro: `A geração falhou (${msg}).` };
+    const semCota = r.status === 429 || /quota|rate|limit|neuron/i.test(msg);
+    if (!semCota) todasSemCota = false;
+    ultimo = `A geração falhou (${msg}).`;
+    console.warn('criacao:', m.nome, msg);
   }
-  return { base64: j.result.image };
+  if (todasSemCota) return { cota: true, erro: 'acabou a cota de imagens de hoje; amanhã volta' };
+  return { erro: ultimo };
 }
 
 export async function criacaoImagem(

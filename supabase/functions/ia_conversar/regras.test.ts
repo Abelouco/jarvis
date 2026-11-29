@@ -997,7 +997,7 @@ test('criação: nome do arquivo (acento, espaço, 5 palavras)', () => {
 });
 
 
-test('criação: fetch ok guarda no bucket sem salvar no PC; corpo sem width/height; 429 vira erro de cota', async () => {
+test('criação: fetch ok guarda no bucket sem salvar no PC; FLUX.2 primeiro (formulário); schnell sem width/height; 429 em todos vira erro de cota', async () => {
   const { criacaoImagem } = await import('./criacao.ts');
   const updates: Record<string, unknown>[] = [];
   const commands: Record<string, unknown>[] = [];
@@ -1038,9 +1038,11 @@ test('criação: fetch ok guarda no bucket sem salvar no PC; corpo sem width/hei
   };
   const ctx = { sb: sb as never, hoje: '2026-11-29' };
 
-  let corpo: Record<string, unknown> = {};
-  const okFetch: typeof fetch = async (_u, init) => {
-    corpo = JSON.parse(String(init?.body ?? '{}'));
+  const urls: string[] = [];
+  let formulario = false;
+  const okFetch: typeof fetch = async (u, init) => {
+    urls.push(String(u));
+    formulario = init?.body instanceof FormData;
     return new Response(JSON.stringify({ success: true, result: { image: 'aaaa' } }), { status: 200 });
   };
   const r1 = await criacaoImagem(ctx, { pedido: 'um gato' }, {
@@ -1050,7 +1052,11 @@ test('criação: fetch ok guarda no bucket sem salvar no PC; corpo sem width/hei
   assert.equal(creationStatus, 'pronta');
   assert.equal(commands.length, 0);
   assert.deepEqual(uploads, ['dono/11111111-1111-1111-1111-111111111111.jpg']);
-  assert.equal('width' in corpo || 'height' in corpo, false);
+  assert.match(urls[0]!, /flux-2-dev/);
+  assert.equal(formulario, true);
+  const { MODELOS_CF } = await import('./criacao.ts');
+  const schnell = MODELOS_CF.find((m) => m.nome.includes('schnell'))!;
+  assert.equal('width' in schnell.corpo('x') || 'height' in schnell.corpo('x'), false);
   assert.ok(Array.isArray(r1.fatos.criacoes));
 
   updates.length = 0;
