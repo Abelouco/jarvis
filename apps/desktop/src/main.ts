@@ -13,7 +13,7 @@ import {
 } from './markdown';
 import { montarControlesJanela } from './janela';
 import { htmlFormTarefa, ligarFormTarefa } from './formTarefa';
-import { htmlLembretes, ligarLembretes } from './lembretes';
+import { ligarVigiaLembretes } from './lembretes';
 import { htmlProjetos, ligarProjetos } from './projetos';
 import { htmlHoje, ligarHoje } from './hoje';
 import { ligarAvisos } from './avisos';
@@ -22,7 +22,8 @@ import { htmlAvisos, ligarAbaAvisos } from './abaAvisos';
 import { htmlFinancas, ligarAbaFinancas } from './abaFinancas';
 import { aplicarTema, ligarBotaoTema, temaSalvo } from './tema';
 import { criarAvaliacao } from './avaliacao';
-import { ligarBotaoGoogle } from './conexoes';
+import { abrirConexaoGoogle } from './conexoes';
+import { aquecerCriacoes, htmlCriacoes, ligarCliquesCriacao, nosCriacoes } from './criacoesChat';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
 aplicarTema(temaSalvo());
@@ -145,11 +146,11 @@ let tarefasVistas: Set<string> | null = null;
 // Ids já desenhados: só os novos entram com animação.
 let atividadesVistas = new Set<number>();
 
-type Aba = 'hoje' | 'conversa' | 'tarefas' | 'projetos' | 'lembretes' | 'avisos' | 'financas' | 'memoria';
+type Aba = 'hoje' | 'conversa' | 'tarefas' | 'projetos' | 'avisos' | 'financas' | 'memoria';
 const lerAba = (): Aba => {
   try {
     const salva = localStorage.getItem('jarvis.aba');
-    return salva === 'hoje' || salva === 'tarefas' || salva === 'projetos' || salva === 'lembretes' || salva === 'avisos' || salva === 'financas' || salva === 'memoria'
+    return salva === 'hoje' || salva === 'tarefas' || salva === 'projetos' || salva === 'avisos' || salva === 'financas' || salva === 'memoria'
       ? salva : 'conversa';
   } catch {
     return 'conversa';
@@ -197,6 +198,25 @@ function dataHoje() {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
+
+let syncRuimDesde: number | null = null;
+let syncJaAvisou = false;
+function atualizarAvisoSync(estado: string, ultimoErro: string | null | undefined) {
+  const ruim = estado === 'erro' || estado === 'offline';
+  if (!ruim) {
+    syncRuimDesde = null;
+    syncJaAvisou = false;
+    return;
+  }
+  if (syncRuimDesde == null) syncRuimDesde = Date.now();
+  if (syncJaAvisou || Date.now() - syncRuimDesde < 60_000) return;
+  syncJaAvisou = true;
+  const el = document.querySelector<HTMLParagraphElement>('#erro-chat');
+  if (el && !el.textContent) {
+    el.textContent = ultimoErro || NOME_ESTADO[estado as keyof typeof NOME_ESTADO] || estado;
+  }
+}
+
 async function montarPainel() {
   const email = (await jarvis.auth.sessao())?.user.email ?? '';
   app.innerHTML = `
@@ -205,8 +225,6 @@ async function montarPainel() {
         <span class="sinal"></span>
         <span class="nome" data-tauri-drag-region>J.A.R.V.I.S.</span>
         <span class="espaco" data-tauri-drag-region></span>
-        <span class="estado" id="estado"><i></i><span></span></span>
-        <button class="conta google" id="google" type="button"></button>
         <button class="conta tema" id="tema" type="button"></button>
         <button class="conta" id="sair" title="${esc(email)}">Sair</button>
       </header>
@@ -225,7 +243,6 @@ async function montarPainel() {
               <button type="button" data-aba="conversa">Conversa</button>
               <button type="button" data-aba="tarefas">Tarefas</button>
               <button type="button" data-aba="projetos">Projetos</button>
-              <button type="button" data-aba="lembretes">Lembretes</button>
               <button type="button" data-aba="avisos">Avisos</button>
               <button type="button" data-aba="financas">Finanças</button>
               <button type="button" data-aba="memoria">Memória</button>
@@ -247,7 +264,6 @@ async function montarPainel() {
               <p class="memoria-intro">O que o J.A.R.V.I.S. aprendeu sobre você e com as suas avaliações. Cada item aqui é um ponto ciano no núcleo. Peça no chat para lembrar ou esquecer algo, ou esqueça por aqui.</p>
               <div id="memorias"></div>
             </div>
-            <div class="vista" id="vista-lembretes">${htmlLembretes()}</div>
             <div class="vista" id="vista-avisos">${htmlAvisos()}</div>
             <div class="vista" id="vista-financas">${htmlFinancas()}</div>
             <div class="vista" id="vista-projetos">${htmlProjetos()}</div>
@@ -267,15 +283,23 @@ async function montarPainel() {
     </section>`;
 
   ligarBotaoTema($<HTMLButtonElement>('#tema'));
-  ligarBotaoGoogle($<HTMLButtonElement>('#google'), (t) => { $<HTMLParagraphElement>('#erro-chat').textContent = t; });
   $<HTMLButtonElement>('#sair').onclick = () => void jarvis.auth.sair();
 
   const formTarefa = ligarFormTarefa($<HTMLFormElement>('#nova'));
-  ligarLembretes($<HTMLDivElement>('#vista-lembretes'), { pulsar: () => nucleo?.pulsar(0.8, 'criado') });
+  ligarVigiaLembretes({ pulsar: () => nucleo?.pulsar(0.8, 'criado') });
+  jarvis.chat.aoAcaoCliente((acao) => {
+    if (acao.tipo === 'abrir_url') {
+      void abrirConexaoGoogle(acao.url).catch((e) => {
+        const el = document.querySelector<HTMLParagraphElement>('#erro-chat');
+        if (el) el.textContent = e instanceof Error ? e.message : String(e);
+      });
+    }
+  });
+  ligarCliquesCriacao(document.body);
   ligarProjetos($<HTMLDivElement>('#vista-projetos'), { pulsar: () => nucleo?.pulsar(0.8, 'criado') });
   ligarHoje($<HTMLDivElement>('#vista-hoje'), {
     pulsar: () => nucleo?.pulsar(0.8, 'criado'),
-    irPara: (destino) => $<HTMLElement>('#abas').querySelector<HTMLButtonElement>(`button[data-aba="${destino}"]`)?.click(),
+    irPara: (destino) => { const dest = destino === 'lembretes' ? 'conversa' : destino; $<HTMLElement>('#abas').querySelector<HTMLButtonElement>(`button[data-aba="${dest}"]`)?.click(); },
   });
   const abaFinancas = ligarAbaFinancas($<HTMLDivElement>('#vista-financas'), { pulsar: () => nucleo?.pulsar(0.8, 'criado') });
   recarregarFinancas = () => { if (aba === 'financas') void abaFinancas.recarregar(); };
@@ -441,7 +465,6 @@ async function montarPainel() {
     $<HTMLDivElement>('#vista-hoje').hidden = aba !== 'hoje';
     $<HTMLDivElement>('#vista-conversa').hidden = aba !== 'conversa';
     $<HTMLDivElement>('#vista-tarefas').hidden = aba !== 'tarefas';
-    $<HTMLDivElement>('#vista-lembretes').hidden = aba !== 'lembretes';
     $<HTMLDivElement>('#vista-avisos').hidden = aba !== 'avisos';
     $<HTMLDivElement>('#vista-financas').hidden = aba !== 'financas';
     $<HTMLDivElement>('#vista-projetos').hidden = aba !== 'projetos';
@@ -576,10 +599,8 @@ async function atualizarPainel() {
   }
 
   const { estado, ultimoErro } = jarvis.estado();
-  const el = $<HTMLSpanElement>('#estado');
-  el.dataset.e = estado;
-  el.title = ultimoErro ?? '';
-  el.querySelector('span')!.textContent = NOME_ESTADO[estado];
+  // Sync continua por dentro; só avisa na tela se erro/offline passar de 60 s.
+  atualizarAvisoSync(estado, ultimoErro);
 
   await desenharAtividades();
   await desenharChat();
@@ -622,7 +643,12 @@ async function desenharMemorias() {
   if (tela !== 'painel') return;
   // Cada memória real é um nó do cérebro.
   // As lições do like/deslike também são nós (brilham mais conforme são usadas).
-  nucleo?.definirMemorias([...lista.map((m) => ({ id: m.id, importancia: m.importance })), ...nosLicoes]);
+  const nosCria = await nosCriacoes().catch(() => [] as { id: string; importancia: number }[]);
+  nucleo?.definirMemorias([
+    ...lista.map((m) => ({ id: m.id, importancia: m.importance })),
+    ...nosLicoes,
+    ...nosCria.map((n) => ({ id: n.id, importancia: n.importancia, rosa: true as const })),
+  ]);
   const assinatura = `${memoriaConfirmando}|${licaoConfirmando}|`
     + lista.map((m) => `${m.id}:${m.updated_at}`).join(',')
     + '|' + licoesAba.map((l) => `${l.id}:${l.created_at}:${l.kind}:${l.sensitive ? 1 : 0}:${l.lesson}`).join(',');
@@ -644,7 +670,15 @@ async function desenharMemorias() {
         <ul class="lista">${licoesAba.map(itemLicao).join('')}</ul>
       </section>`
     : '';
-  $<HTMLDivElement>('#memorias').innerHTML = memorias + licoes;
+    let criaHtml = '';
+  try {
+    const cria = await jarvis.criacoes.listar(30);
+    if (cria.length) {
+      criaHtml = `<section class="secao"><h3>Criações <b>${cria.length}</b></h3><ul class="lista">${cria.map((c) =>
+        `<li class="memoria"><div class="memoria-corpo"><div class="memoria-titulo">${esc(c.prompt)}</div><div class="memoria-quando">${c.status}${c.local_path ? ' · no PC' : ''}</div></div></li>`).join('')}</ul></section>`;
+    }
+  } catch { /* sem rede */ }
+  $<HTMLDivElement>('#memorias').innerHTML = memorias + licoes + criaHtml;
 }
 
 /** Fontes da pesquisa na web, embaixo da resposta. */
@@ -672,12 +706,15 @@ function itemMensagem(m: Message, nova: boolean, ultima: boolean) {
     return `<div class="${classe} interrompida" data-r="assistant"><span>■ Interrompido</span></div>`;
   }
   // O botão fica fora da mensagem, logo abaixo dela.
-  return `<div class="${classe}" data-r="assistant"><div class="md">${respostaHtml(m.content, ultima, m.sources ?? [], m.imagens ?? [])}</div>${fontesHtml(m)}</div>`
+  const criacoesHtml = htmlCriacoes(m.criacoes ?? []);
+  return `<div class="${classe}" data-r="assistant"><div class="md">${respostaHtml(m.content, ultima, m.sources ?? [], m.imagens ?? [])}</div>${criacoesHtml}${fontesHtml(m)}</div>`
     + `<div class="msg-acoes${nova ? ' nova' : ''}${avaliacao.avaliada(m.id) ? ' avaliada' : ''}">${botaoCopiarResposta(m.content)}${avaliacao.html(m)}</div>`;
 }
 
 async function desenharChat() {
   const msgs = await jarvis.chat.mensagens();
+  const idsCriacao = msgs.flatMap((m) => (m.criacoes ?? []).map((c) => c.id));
+  if (idsCriacao.length) await aquecerCriacoes(idsCriacao);
   if (tela !== 'painel') return;
   void avaliacao.carregar(msgs[0]?.conversation_id ?? null);
   const { pensando, erro } = jarvis.chat.estado();
@@ -688,7 +725,7 @@ async function desenharChat() {
     botaoEnviar.textContent = pensando ? '■' : '↑';
     botaoEnviar.title = pensando ? 'Parar (Esc). Com texto no campo, para e manda o complemento.' : 'Enviar (Enter)';
   }
-  const assinatura = `${pensando}|${jarvis.ia.estado()}|${erro}|${avaliacao.assinatura()}|` + msgs.map((m) => `${m.id}:${m.content.length}:${m.sources?.length ?? 0}:${m.imagens?.length ?? 0}`).join(',');
+  const assinatura = `${pensando}|${jarvis.ia.estado()}|${erro}|${avaliacao.assinatura()}|` + msgs.map((m) => `${m.id}:${m.content.length}:${m.sources?.length ?? 0}:${m.imagens?.length ?? 0}:${m.criacoes?.length ?? 0}`).join(',');
   if (assinatura === assinaturaChat) return;
   assinaturaChat = assinatura;
 
@@ -938,6 +975,7 @@ function estadoDoNucleo() {
 }
 jarvis.aoEvento((e) => {
   if (e.entity_type === 'assistant_lessons') void atualizarLicoes();
+  if (e.entity_type === 'creations') { void desenharChat(); void desenharMemorias(); }
   if (e.entity_type?.startsWith('fin_')) recarregarFinancas?.();
   // Pergunta feita por voz que vai precisar de pesquisa: avisa antes de sumir pesquisando.
   if (e.kind === 'searching' && aguardandoVoz && !falandoAgora) {

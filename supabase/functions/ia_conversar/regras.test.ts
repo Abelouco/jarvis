@@ -940,3 +940,122 @@ test('pesquisa: imagem só quando o dono pede', () => {
   assert.equal(pede('Quais itens são necessários para se fazer uma sela em Medieval Dynasty?'), false);
   assert.equal(pede('qual a capital da França?'), false);
 });
+
+
+import { filtrarImagens, filtrarPorDescricao } from './imagens.ts';
+import { nomeArquivoCriacao } from './criacao.ts';
+import type { Imagem } from './busca.ts';
+
+test('imagens: passo A mantém só as que a descrição combina', async () => {
+  const imgs: Imagem[] = [
+    { url: 'https://a.com/1.jpg', descricao: 'screenshot of a menu' },
+    { url: 'https://a.com/2.jpg', descricao: 'Limgrave map of Elden Ring' },
+    { url: 'https://a.com/3.jpg', descricao: 'character portrait' },
+    { url: 'https://a.com/4.jpg', descricao: 'interactive map of Limgrave' },
+  ];
+  const fakeConversar = async () => ({ ok: true as const, texto: '{"manter":[1,3]}', modelo: 'x', tokens: 1 });
+  const out = await filtrarPorDescricao('mapa de Limgrave', imgs, fakeConversar as never);
+  assert.equal(out.length, 2);
+  assert.equal(out[0]!.url, imgs[1]!.url);
+  assert.equal(out[1]!.url, imgs[3]!.url);
+});
+
+test('imagens: todas rejeitadas no passo A devolve vazio (pede segunda rodada)', async () => {
+  const imgs: Imagem[] = [
+    { url: 'https://a.com/1.jpg', descricao: 'cat' },
+    { url: 'https://a.com/2.jpg', descricao: 'logo' },
+  ];
+  const fakeConversar = async () => ({ ok: true as const, texto: '{"manter":[]}', modelo: 'x', tokens: 1 });
+  const out = await filtrarImagens('mapa de Limgrave', imgs, {
+    conversar: fakeConversar as never,
+    conferir: async () => { throw new Error('não deveria chamar visão'); },
+  });
+  assert.equal(out.length, 0);
+});
+
+test('imagens: visão falha e fica o resultado do passo A', async () => {
+  const imgs: Imagem[] = [
+    { url: 'https://a.com/mapa.jpg', descricao: 'world map' },
+    { url: 'https://a.com/foto.jpg', descricao: 'selfie' },
+  ];
+  const fakeConversar = async () => ({ ok: true as const, texto: '{"manter":[0]}', modelo: 'x', tokens: 1 });
+  const out = await filtrarImagens('mapa', imgs, {
+    conversar: fakeConversar as never,
+    conferir: async (_p, candidatas) => candidatas,
+  });
+  assert.equal(out.length, 1);
+  assert.equal(out[0]!.url, 'https://a.com/mapa.jpg');
+});
+
+test('criação: nome do arquivo (acento, espaço, 5 palavras)', () => {
+  const quando = new Date('2026-11-29T21:05:00.000Z'); // 18:05 SP (UTC-3)
+  const nome = nomeArquivoCriacao('Um dragão azul voando sobre o castelo', 'abcdef12-3456-7890-abcd-ef1234567890', quando);
+  assert.ok(nome.includes('um_dragao_azul_voando_sobre'));
+  assert.ok(nome.endsWith('_abcdef12.jpg'));
+  assert.ok(!/[áéíóúãõç]/i.test(nome));
+  assert.match(nome, /^\d{4}-\d{2}-\d{2}_\d{4}_/);
+});
+
+
+test('criação: fetch ok grava pronta + comando; 429 vira erro de cota', async () => {
+  const { criacaoImagem } = await import('./criacao.ts');
+  const updates: Record<string, unknown>[] = [];
+  const commands: Record<string, unknown>[] = [];
+  let creationStatus = 'gerando';
+  const sb = {
+    from(tabela: string) {
+      if (tabela === 'undo_receipts') return { insert: async () => ({ error: null }) };
+      if (tabela === 'creations') {
+        return {
+          insert() {
+            return {
+              select() {
+                return {
+                  single: async () => ({ data: { id: '11111111-1111-1111-1111-111111111111' }, error: null }),
+                };
+              },
+            };
+          },
+          update(row: Record<string, unknown>) {
+            updates.push(row);
+            if (typeof row.status === 'string') creationStatus = row.status;
+            return { eq: async () => ({ error: null }) };
+          },
+        };
+      }
+      if (tabela === 'pc_commands') {
+        return {
+          insert(row: Record<string, unknown>) {
+            commands.push(row);
+            return { select() { return { single: async () => ({ data: { id: 'cmd1' }, error: null }) }; } };
+          },
+        };
+      }
+      return { insert: async () => ({ error: null }) };
+    },
+  };
+  const ctx = { sb: sb as never, hoje: '2026-11-29' };
+
+  const okFetch: typeof fetch = async () =>
+    new Response(JSON.stringify({ success: true, result: { image: 'aaa' } }), { status: 200 });
+  const r1 = await criacaoImagem(ctx, { pedido: 'um gato' }, {
+    fetch: okFetch, promptEn: 'a cat', account: 'acc', token: 'tok',
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(creationStatus, 'pronta');
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0]!.kind, 'salvar_criacao');
+  assert.ok(!(commands[0]!.args as { base64: string }).base64.includes('log')); // sanity
+  assert.ok(Array.isArray(r1.fatos.criacoes));
+
+  updates.length = 0;
+  commands.length = 0;
+  creationStatus = 'gerando';
+  const fetch429: typeof fetch = async () => new Response('rate', { status: 429 });
+  const r2 = await criacaoImagem(ctx, { pedido: 'um gato' }, {
+    fetch: fetch429, promptEn: 'a cat', account: 'acc', token: 'tok',
+  });
+  assert.equal(r2.ok, false);
+  assert.match(r2.texto, /cota de imagens de hoje/i);
+  assert.equal(creationStatus, 'erro');
+});

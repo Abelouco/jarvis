@@ -6,7 +6,7 @@ import { jarvis } from './jarvis';
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 /** Abas para onde os links "ver todas" levam. */
-export type AbaDestino = 'tarefas' | 'lembretes' | 'projetos';
+export type AbaDestino = 'tarefas' | 'lembretes' | 'projetos' | 'conversa';
 
 const SEMANA = ['domingo', 'segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado'];
 const MESES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
@@ -38,7 +38,7 @@ export function htmlHoje(): string {
   <p class="hj-resumo"></p>
   <div class="hj-grade">
     <section class="hj-cartao" data-cartao="tarefas"><h3>Tarefas <button type="button" class="hj-ver" data-ir="tarefas">ver todas</button></h3><div class="hj-corpo"></div></section>
-    <section class="hj-cartao" data-cartao="lembretes"><h3>Lembretes <button type="button" class="hj-ver" data-ir="lembretes">ver todos</button></h3><div class="hj-corpo"></div></section>
+    <section class="hj-cartao" data-cartao="lembretes"><h3>Lembretes <button type="button" class="hj-ver" data-ir="conversa">ver todos</button></h3><div class="hj-corpo"></div></section>
     <section class="hj-cartao hj-largo" data-cartao="projetos"><h3>Projetos <button type="button" class="hj-ver" data-ir="projetos">ver todos</button></h3><div class="hj-corpo"></div></section>
   </div>
   <p class="dica-tarefas">Ou peça na conversa: <em>"o que tenho hoje?"</em>, <em>"terminei a tarefa X"</em>, <em>"me lembra às 18h de ligar pro João"</em>.</p>

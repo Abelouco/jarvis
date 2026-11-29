@@ -17,3 +17,6 @@ apps/mobile/google-services.json
 
 # cache do Supabase CLI
 supabase/.temp/
+
+# imagens geradas no PC (Fase 4 · etapa 9)
+Criacoes/

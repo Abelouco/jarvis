@@ -82,24 +82,31 @@ function imagensDe(lista: unknown): Imagem[] {
   return out;
 }
 
-/** Lista antiga de fontes, ou o JSON { fontes, imagens }. */
-function lerPesquisa(bruto: unknown): { sources: Fonte[] | null; imagens: Imagem[] | null } {
+/** Lista antiga de fontes, ou o JSON { fontes, imagens, criacoes }. */
+function lerPesquisa(bruto: unknown): { sources: Fonte[] | null; imagens: Imagem[] | null; criacoes: { id: string }[] | null } {
   let valor = bruto;
   if (typeof bruto === 'string') {
-    if (!bruto) return { sources: null, imagens: null };
-    try { valor = JSON.parse(bruto); } catch { return { sources: null, imagens: null }; }
+    if (!bruto) return { sources: null, imagens: null, criacoes: null };
+    try { valor = JSON.parse(bruto); } catch { return { sources: null, imagens: null, criacoes: null }; }
   }
   if (Array.isArray(valor)) {
     const sources = fontesDe(valor);
-    return { sources: sources.length ? sources : null, imagens: null };
+    return { sources: sources.length ? sources : null, imagens: null, criacoes: null };
   }
   if (valor && typeof valor === 'object') {
-    const o = valor as { fontes?: unknown; imagens?: unknown };
+    const o = valor as { fontes?: unknown; imagens?: unknown; criacoes?: unknown };
     const sources = fontesDe(o.fontes);
     const imagens = imagensDe(o.imagens);
-    return { sources: sources.length ? sources : null, imagens: imagens.length ? imagens : null };
+    const criacoes = Array.isArray(o.criacoes)
+      ? (o.criacoes as { id?: unknown }[]).filter((c) => c && typeof c.id === 'string').map((c) => ({ id: String(c.id) }))
+      : [];
+    return {
+      sources: sources.length ? sources : null,
+      imagens: imagens.length ? imagens : null,
+      criacoes: criacoes.length ? criacoes : null,
+    };
   }
-  return { sources: null, imagens: null };
+  return { sources: null, imagens: null, criacoes: null };
 }
 
 const LOTE = 500;
@@ -666,6 +673,7 @@ export function criarJarvis({ db, sessao, versaoApp }: OpcoesJarvis) {
   /** Perguntas feitas por voz: a resposta delas é lida em voz alta. */
   const porVoz = new Set<string>();
   const ouvintesResposta = new Set<(m: Message, voz: boolean, fala: string | null) => void>();
+  const ouvintesAcaoCliente = new Set<(acao: { tipo: 'abrir_url'; url: string }) => void>();
 
   /** Pergunta esperando resposta agora (o botão "Parar" interrompe esta). */
   let emAndamento: Pick<Message, 'id' | 'conversation_id'> | null = null;
@@ -691,11 +699,17 @@ export function criarJarvis({ db, sessao, versaoApp }: OpcoesJarvis) {
         await gravarDoServidor(TABELA_MSG, data.mensagem as Record<string, unknown>);
         const bruto = data.mensagem as Message;
         const pesquisa = lerPesquisa(bruto.sources);
-        const resposta: Message = { ...bruto, sources: pesquisa.sources, imagens: pesquisa.imagens };
+        const resposta: Message = { ...bruto, sources: pesquisa.sources, imagens: pesquisa.imagens, criacoes: pesquisa.criacoes };
         const voz = porVoz.delete(m.id);
         // Pergunta por voz: o servidor manda também um resumo curto para falar.
         const fala = typeof data.fala === 'string' && data.fala.trim() ? data.fala.trim() : null;
         ouvintesResposta.forEach((f) => f(resposta, voz, fala));
+      }
+      const ferramentas = Array.isArray(data?.ferramentas) ? data.ferramentas as { acao?: { tipo: string; url?: string } }[] : [];
+      for (const f of ferramentas) {
+        if (f.acao?.tipo === 'abrir_url' && typeof f.acao.url === 'string') {
+          ouvintesAcaoCliente.forEach((h) => h({ tipo: 'abrir_url', url: f.acao!.url! }));
+        }
       }
       falhasAqui.delete(m.id);
       return true;
@@ -743,7 +757,7 @@ export function criarJarvis({ db, sessao, versaoApp }: OpcoesJarvis) {
       );
       const lista: Message[] = linhas.map((m) => {
         const pesquisa = lerPesquisa(m.sources);
-        return { ...m, sensitive: !!m.sensitive, sources: pesquisa.sources, imagens: pesquisa.imagens };
+        return { ...m, sensitive: !!m.sensitive, sources: pesquisa.sources, imagens: pesquisa.imagens, criacoes: pesquisa.criacoes };
       });
       // Corrida do "Parar": a resposta já estava pronta no servidor quando o dono parou e chegou
       // depois. Ela some (exclusão suave, vale para todos os aparelhos). Resposta de ação fica:
@@ -804,6 +818,11 @@ export function criarJarvis({ db, sessao, versaoApp }: OpcoesJarvis) {
     aoResponder(f: (m: Message, voz: boolean, fala: string | null) => void) {
       ouvintesResposta.add(f);
       return () => { ouvintesResposta.delete(f); };
+    },
+    /** Ação para o app do PC (abrir URL do Google, etc.). */
+    aoAcaoCliente(f: (acao: { tipo: 'abrir_url'; url: string }) => void) {
+      ouvintesAcaoCliente.add(f);
+      return () => { ouvintesAcaoCliente.delete(f); };
     },
     /** Transcreve um áudio gravado (Groq Whisper, no servidor). */
     async transcrever(audio: Blob, nome = 'fala.webm'): Promise<string> {
@@ -1136,6 +1155,26 @@ export function criarJarvis({ db, sessao, versaoApp }: OpcoesJarvis) {
   const canalUnico = (base: string) => `${base}-${crypto.randomUUID()}`;
 
   // Computador (Fase 4 · etapa 7): o servidor grava o pedido; o PC executa e devolve o resultado.
+  const criacoes = {
+    async porIds(ids: string[]): Promise<{ id: string; prompt: string; status: string; local_path: string | null }[]> {
+      if (!ids.length) return [];
+      const { data, error } = await sb.from('creations').select('id, prompt, status, local_path')
+        .in('id', ids).is('deleted_at', null);
+      if (error) throw new Error(error.message);
+      return (data ?? []) as { id: string; prompt: string; status: string; local_path: string | null }[];
+    },
+    async listar(limite = 40): Promise<{ id: string; prompt: string; status: string; local_path: string | null; created_at: string }[]> {
+      const { data, error } = await sb.from('creations').select('id, prompt, status, local_path, created_at')
+        .is('deleted_at', null).order('created_at', { ascending: false }).limit(limite);
+      if (error) throw new Error(error.message);
+      return (data ?? []) as { id: string; prompt: string; status: string; local_path: string | null; created_at: string }[];
+    },
+    async marcarCaminho(id: string, localPath: string): Promise<void> {
+      const { error } = await sb.from('creations').update({ local_path: localPath, status: 'pronta' }).eq('id', id);
+      if (error) throw new Error(error.message);
+    },
+  };
+
   const computador = {
     /** INSERT de pedido pendente. Devolve a função que solta o canal. */
     ouvir(f: (cmd: PcComando) => void) {
@@ -1250,6 +1289,7 @@ export function criarJarvis({ db, sessao, versaoApp }: OpcoesJarvis) {
     financas,
     feedback,
     conexoes,
+    criacoes,
     tarefas,
     projetos,
     lembretes,
@@ -1280,7 +1320,7 @@ export type ProjetoResumo = Project & { total: number; feitas: number };
 /** Pedido para o PC executar (Fase 4 · etapa 7). */
 export interface PcComando {
   id: string;
-  kind: 'abrir' | 'midia' | 'achar_arquivo' | 'ver_tela' | 'controlar' | 'comando' | 'digitar';
+  kind: 'abrir' | 'midia' | 'achar_arquivo' | 'ver_tela' | 'controlar' | 'comando' | 'digitar' | 'salvar_criacao' | 'apagar_criacao';
   args: Record<string, unknown>;
   status: string;
   result?: Record<string, unknown> | null;

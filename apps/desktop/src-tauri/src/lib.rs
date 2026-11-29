@@ -40,6 +40,8 @@ pub fn run() {
             controle::pc_midia,
             controle::pc_achar_arquivo,
             controle::pc_print,
+            controle::pc_salvar_criacao,
+            controle::pc_apagar_criacao,
             pilotar::pc_arvore,
             pilotar::pc_passo,
             pilotar::pc_comando,

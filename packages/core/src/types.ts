@@ -85,6 +85,8 @@ export interface Message extends Base {
   sources: Fonte[] | null;
   /** Imagens da mesma pesquisa. No servidor ficam no JSON de `sources`. */
   imagens?: Imagem[] | null;
+  /** Criações geradas (ids); o app lê o arquivo local. */
+  criacoes?: { id: string }[] | null;
   /** Como foi respondida; 'interrompido' = o dono apertou "Parar". */
   route?: 'rapido' | 'inteligente' | 'pesquisa' | 'acao' | 'interrompido' | null;
 }

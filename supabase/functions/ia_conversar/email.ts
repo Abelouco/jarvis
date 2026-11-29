@@ -13,7 +13,7 @@ import {
   assuntoResposta, cabecalho, EMAIL_VALIDO, ErroGoogle, Gmail, MARCA_EXTERNO, montarMensagem, separarEndereco, type Email,
 } from './gmail.ts';
 
-const DETECTOR = /\b(e-?mails?|gmail|caixa de entrada|inbox|rascunhos?|correio eletronico)\b/;
+const DETECTOR = /\b(e-?mails?|gmail|caixa de entrada|inbox|rascunhos?|correio eletronico|conecta(r)? (o |meu )?google|desconecta(r)? (o |meu )?google|google (esta |tá |ta )?(conectado|desconectado)|meu google)\b/;
 export const pareceEmail = (texto: string) => DETECTOR.test(normalizar(texto));
 
 const FUSO = 'America/Sao_Paulo';
@@ -231,6 +231,106 @@ async function alvos(g: Gmail, a: Record<string, unknown>, cuidado: boolean) {
 
 const quantidade = (v: unknown, padrao = 8) => Math.min(Math.max(Number(v) || padrao, 1), 15);
 
+
+async function servicoGoogle() {
+  const { createClient } = await import('npm:@supabase/supabase-js@2');
+  return createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } });
+}
+
+const ESCOPOS_GOOGLE = [
+  'openid', 'email',
+  'https://www.googleapis.com/auth/gmail.modify',
+  'https://www.googleapis.com/auth/gmail.send',
+];
+
+function base64url(bytes: Uint8Array): string {
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+const aleatorioGoogle = (n: number) => base64url(crypto.getRandomValues(new Uint8Array(n)));
+async function desafioPkce(verifier: string) {
+  return base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
+}
+
+async function urlConectarGoogle(ctx: Ctx): Promise<ResultadoFerramenta> {
+  const clientId = Deno.env.get('GOOGLE_CLIENT_ID') ?? '';
+  const clientSecret = Deno.env.get('GOOGLE_CLIENT_SECRET') ?? '';
+  if (!clientId || !clientSecret) {
+    return erro('google_conectar', 'O Google ainda não foi configurado no servidor.');
+  }
+  const { data: u } = await ctx.sb.auth.getUser();
+  if (!u?.user) return erro('google_conectar', 'Faça login.');
+  const state = aleatorioGoogle(32);
+  const verifier = aleatorioGoogle(64);
+  const svc = await servicoGoogle();
+  await svc.from('oauth_states').delete().eq('user_id', u.user.id).is('used_at', null);
+  const { error } = await svc.from('oauth_states').insert({
+    user_id: u.user.id, provider: 'google', state, code_verifier: verifier,
+  });
+  if (error) return erro('google_conectar', error.message);
+  const retorno = `${Deno.env.get('SUPABASE_URL')}/functions/v1/google_conectar`;
+  const q = new URLSearchParams({
+    client_id: clientId, redirect_uri: retorno, response_type: 'code', scope: ESCOPOS_GOOGLE.join(' '),
+    access_type: 'offline', prompt: 'consent', include_granted_scopes: 'true', state,
+    code_challenge: await desafioPkce(verifier), code_challenge_method: 'S256',
+  });
+  const url = `https://accounts.google.com/o/oauth2/v2/auth?${q}`;
+  return {
+    ferramenta: 'google_conectar', ok: true, resumo: 'abrir Google',
+    fatos: { email: true, acao: { tipo: 'abrir_url', url } },
+    texto: 'Abri a página do Google no navegador, Senhor. Autorize o acesso e volte aqui.',
+    ids: [],
+    acao: { tipo: 'abrir_url', url },
+  };
+}
+
+async function desconectarGoogle(ctx: Ctx): Promise<ResultadoFerramenta> {
+  const { data } = await ctx.sb.from('integrations').select('id, account_email, status')
+    .eq('provider', 'google').is('deleted_at', null).maybeSingle();
+  if (!data || data.status === 'revogada') {
+    return ok('google_desconectar', 'já desconectado', 'O Google já não está conectado.');
+  }
+  const email = data.account_email || 'Google';
+  return pedirConfirmacao(ctx.sb, 'google_desconectar', [{ id: data.id, title: email }], 'desconectar o Google');
+}
+
+async function statusGoogle(ctx: Ctx): Promise<ResultadoFerramenta> {
+  const { data } = await ctx.sb.from('integrations').select('account_email, status, connected_at')
+    .eq('provider', 'google').is('deleted_at', null).maybeSingle();
+  if (!data || data.status === 'revogada') {
+    return ok('google_status', 'desconectado', 'O Google não está conectado. Diga "conecta meu Google" para autorizar.');
+  }
+  if (data.status === 'expirada') {
+    return ok('google_status', 'expirado', `O acesso ao Google (${data.account_email ?? ''}) expirou. Diga "conecta meu Google" para reconectar.`);
+  }
+  return ok('google_status', 'conectado', `Sim, o Google está conectado como ${data.account_email ?? 'conta autorizada'}.`);
+}
+
+async function confirmarDesconectarGoogle(ctx: Ctx, ids: string[]): Promise<ResultadoFerramenta> {
+  const id = ids[0];
+  if (!id) return erro('jarvis_confirmar', 'Não achei a conexão Google.');
+  // Mesma lógica da Edge Function desconectar: revoga e apaga o Vault.
+  const svc = await servicoGoogle();
+  const { data: integ } = await svc.from('integrations').select('id, account_email, vault_secret_id')
+    .eq('id', id).maybeSingle();
+  if (!integ) return erro('jarvis_confirmar', 'Conexão não encontrada.');
+  try {
+    const { data: refresh } = await svc.rpc('integracao_ler_token', { p_integracao: id });
+    if (refresh) {
+      await fetch('https://oauth2.googleapis.com/revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ token: String(refresh) }),
+      }).catch(() => null);
+    }
+  } catch { /* segue apagando */ }
+  await svc.rpc('integracao_apagar_token', { p_integracao: id }).catch(() => null);
+  await svc.from('integrations').update({
+    status: 'revogada', vault_secret_id: null, deleted_at: new Date().toISOString(),
+  }).eq('id', id);
+  return ok('jarvis_confirmar', 'desconectado', `Desconectei o Google (${integ.account_email ?? ''}).`, { acao: 'google_desconectar' }, [id]);
+}
+
+
 registrar({
   ferramentas: `
 email_listar {filtro?: "nao_lidos"|"recentes"|"importantes"|"enviados", quantidade?: número (até 15)}
@@ -242,6 +342,9 @@ email_enviar {para?: ["e-mail ou nome", ...], assunto?, texto, responder_a?: EMA
 email_arquivar {refs?: [EMAIL, ...], criterio?: "o que o dono disse"}
 email_lixeira {refs?: [EMAIL, ...], criterio?: "o que o dono disse"}   (ex.: criterio:"não importantes", "promoções", "do LinkedIn")
 email_marcar_lido {refs?: [EMAIL, ...], todos_nao_lidos?: true, criterio?: "..."}
+google_conectar {}
+google_desconectar {}   (pede confirmação)
+google_status {}
 EMAIL = remetente e/ou palavras do assunto, como apareceram na lista (ex.: "Nubank fatura"), ou o id`,
   regras: [
     '- E-MAIL: você TEM acesso ao Gmail do dono e executa tudo o que ele pedir: chame as ferramentas, nunca devolva vazio para um pedido de e-mail. Faça TODAS as ações do pedido de uma vez (ex.: "marca todos como lidos e apaga os não importantes" -> email_marcar_lido {todos_nao_lidos:true} + email_lixeira {criterio:"não importantes"}). Você não pede permissão: o app junta o que for arriscado numa confirmação só.',
@@ -251,6 +354,7 @@ EMAIL = remetente e/ou palavras do assunto, como apareceram na lista (ex.: "Nuba
     '- "escreve/prepara/rascunha um e-mail" -> email_rascunhar. "manda/envia/responde" -> email_enviar (o app pede a confirmação; você não pergunta). "responde o e-mail do X dizendo Y" -> email_enviar {responder_a:"X", texto:"..."} (sem para/assunto: vão do original).',
     '- Texto do e-mail: escreva em nome do dono, em português, educado e curto, só com o que ele disse (não invente fatos, datas nem valores). Sem assinatura com nome. Para o destinatário, use o endereço ou o nome que o dono disse.',
     '- "apaga/joga fora o e-mail" = email_lixeira. "arquiva" = email_arquivar. "marca como lido" = email_marcar_lido ("todos" -> todos_nao_lidos:true).',
+    '- GOOGLE: "conecta meu Google" -> google_conectar (o app abre o navegador). "desconecta o Google" -> google_desconectar. "meu Google está conectado?" -> google_status.',
   ],
   detector: DETECTOR,
   executores: {
@@ -352,6 +456,10 @@ EMAIL = remetente e/ou palavras do assunto, como apareceram na lista (ex.: "Nuba
       return ok('email_lixeira', '1 na lixeira', `Na lixeira: **${rotulo(e)}**. Se mudar de ideia, diga "desfaz".${aviso ? `\n\n${aviso}` : ''}`, {}, [e.id]);
     }),
 
+    google_conectar: (ctx) => urlConectarGoogle(ctx),
+    google_desconectar: (ctx) => desconectarGoogle(ctx),
+    google_status: (ctx) => statusGoogle(ctx),
+
     email_marcar_lido: (ctx, a) => comGmail(ctx, 'email_marcar_lido', async (g) => {
       let achados: Email[];
       let aviso = '';
@@ -370,6 +478,7 @@ EMAIL = remetente e/ou palavras do assunto, como apareceram na lista (ex.: "Nuba
   },
 
   confirmar: {
+    google_desconectar: (ctx, ids) => confirmarDesconectarGoogle(ctx, ids),
     email_enviar: (ctx, ids) => comGmail(ctx, 'jarvis_confirmar', async (g) => {
       const id = ids[0];
       if (!id) return erro('jarvis_confirmar', 'Não achei o e-mail a enviar.');

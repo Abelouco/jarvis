@@ -24,7 +24,14 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": null,
+      "assetProtocol": {
+        "enable": true,
+        "scope": [
+          "D:/JARVIS/Criacoes/**",
+          "D:\\JARVIS\\Criacoes\\**"
+        ]
+      }
     }
   },
   "bundle": {

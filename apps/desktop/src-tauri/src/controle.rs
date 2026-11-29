@@ -715,3 +715,115 @@ fn tecla(vk: u16) -> Result<(), String> {
         Ok(())
     }
 }
+
+/// Raiz permitida para criações. Nada fora disso.
+pub fn raiz_criacoes() -> std::path::PathBuf {
+    std::path::PathBuf::from(r"D:\JARVIS\Criacoes")
+}
+
+/// Confere se o caminho canônico fica dentro de D:\JARVIS\Criacoes (sem ..).
+pub fn caminho_dentro_criacoes(caminho: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let raiz = raiz_criacoes();
+    if !std::path::Path::new(r"D:\").exists() {
+        return Err("disco D: não encontrado".into());
+    }
+    let _ = std::fs::create_dir_all(&raiz);
+    let raiz_c = raiz.canonicalize().map_err(|e| format!("Pasta Criacoes inválida: {e}"))?;
+    let canon = if caminho.exists() {
+        caminho.canonicalize().map_err(|e| format!("Caminho inválido: {e}"))?
+    } else {
+        let pai = caminho.parent().ok_or_else(|| "Caminho sem pasta".to_string())?;
+        std::fs::create_dir_all(pai).map_err(|e| format!("Não criei a pasta: {e}"))?;
+        let pai_c = pai.canonicalize().map_err(|e| format!("Pasta inválida: {e}"))?;
+        pai_c.join(caminho.file_name().ok_or_else(|| "Sem nome de arquivo".to_string())?)
+    };
+    if !canon.starts_with(&raiz_c) {
+        return Err("O arquivo precisa ficar em D:\\JARVIS\\Criacoes.".into());
+    }
+    Ok(canon)
+}
+
+fn mes_do_nome(nome: &str) -> String {
+    if nome.len() >= 7 && nome.as_bytes().get(4) == Some(&b'-') {
+        nome[..7].to_string()
+    } else {
+        "outros".into()
+    }
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub fn pc_salvar_criacao(nome: String, base64: String) -> Result<String, String> {
+    let nome = nome.trim();
+    if nome.is_empty() || nome.contains("..") || nome.contains('/') || nome.contains('\\') {
+        return Err("Nome de arquivo inválido.".into());
+    }
+    if !std::path::Path::new(r"D:\").exists() {
+        return Err("disco D: não encontrado".into());
+    }
+    let pasta = raiz_criacoes().join("imagens").join(mes_do_nome(nome));
+    std::fs::create_dir_all(&pasta).map_err(|e| format!("Não criei a pasta: {e}"))?;
+    let destino = caminho_dentro_criacoes(&pasta.join(nome))?;
+    let bytes = STANDARD.decode(base64.trim()).map_err(|_| "Base64 inválido.".to_string())?;
+    if bytes.len() > 15_000_000 {
+        return Err("Imagem grande demais.".into());
+    }
+    std::fs::write(&destino, &bytes).map_err(|e| format!("Não gravei o arquivo: {e}"))?;
+    Ok(destino.to_string_lossy().to_string())
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub fn pc_apagar_criacao(caminho: String) -> Result<(), String> {
+    let p = std::path::PathBuf::from(caminho.trim());
+    let canon = caminho_dentro_criacoes(&p)?;
+    if !canon.exists() {
+        return Ok(());
+    }
+    let path = canon.to_string_lossy().replace('\'', "''");
+    let status = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!(
+                "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('{}', 'OnlyErrorDialogs', 'SendToRecycleBin')",
+                path
+            ),
+        ])
+        .status()
+        .map_err(|e| format!("Não movi para a Lixeira: {e}"))?;
+    if !status.success() {
+        return Err("Não movi o arquivo para a Lixeira.".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+pub fn pc_salvar_criacao(nome: String, base64: String) -> Result<String, String> {
+    let _ = (nome, base64);
+    Err("Salvar criação ainda só funciona no Windows.".into())
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+pub fn pc_apagar_criacao(caminho: String) -> Result<(), String> {
+    let _ = caminho;
+    Err("Apagar criação ainda só funciona no Windows.".into())
+}
+
+#[cfg(test)]
+mod testes_criacao {
+    use super::*;
+
+    #[test]
+    fn recusa_fora_de_criacoes() {
+        if !std::path::Path::new(r"D:\").exists() {
+            return;
+        }
+        let _ = std::fs::create_dir_all(raiz_criacoes());
+        let mau = std::path::PathBuf::from(r"C:\Windows\nota.txt");
+        assert!(caminho_dentro_criacoes(&mau).is_err());
+    }
+}

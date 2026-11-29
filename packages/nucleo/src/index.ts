@@ -28,6 +28,8 @@ export interface NoMemoria {
   id: string;
   /** 1 a 10 */
   importancia: number;
+  /** Criação gerada: nó rosa (em vez do ciano das memórias). */
+  rosa?: boolean;
 }
 
 /** Um projeto real: nó dourado mais afastado, com as tarefas dele em volta. */
@@ -69,6 +71,7 @@ const CIANO = new THREE.Color('#7fd8ff');
 const OURO = new THREE.Color('#ffc56b');
 const AZUL = new THREE.Color('#5aa9ff');
 const VERDE = new THREE.Color('#5cf29a');
+const ROSA = new THREE.Color('#ff7eb6');
 
 interface Perfil {
   cor: THREE.Color;
@@ -589,42 +592,60 @@ export function criarNucleo(renderer: THREE.WebGLRenderer, op: OpcoesNucleo): Nu
     },
     definirMemorias(memorias) {
       const lista = memorias.slice(0, 400);
-      const assinatura = lista.map((m) => `${m.id}:${m.importancia}`).join(',');
+      const assinatura = lista.map((m) => `${m.id}:${m.importancia}:${m.rosa ? 1 : 0}`).join(',');
       if (assinatura === assinaturaNos) return;
       assinaturaNos = assinatura;
-      if (pontosNos) { nos.remove(pontosNos); pontosNos.geometry.dispose(); pontosNos = null; }
-      if (fiosNos) { nos.remove(fiosNos); fiosNos.geometry.dispose(); fiosNos = null; }
+      while (nos.children.length) {
+        const ch = nos.children[0]!;
+        nos.remove(ch);
+        if ((ch as THREE.Points).geometry) (ch as THREE.Points).geometry.dispose();
+      }
+      pontosNos = null;
+      fiosNos = null;
       if (!lista.length) return;
 
-      const pos = new Float32Array(lista.length * 3);
-      const sem = new Float32Array(lista.length);
-      const tam = new Float32Array(lista.length);
-      const fios = new Float32Array(lista.length * 6);
-      lista.forEach((m, i) => {
-        const [a, b, c] = hashId(m.id);
-        const th = a * Math.PI * 2;
-        const ph = Math.acos(2 * b - 1);
-        const dir = new THREE.Vector3(Math.sin(ph) * Math.cos(th), Math.sin(ph) * Math.sin(th), Math.cos(ph));
-        const imp = Math.min(10, Math.max(1, m.importancia)) / 10;
-        // as mais importantes ficam mais perto do centro
-        const r = 1.18 - imp * 0.32 + c * 0.12;
-        const p = dir.clone().multiplyScalar(r);
-        pos.set([p.x, p.y, p.z], i * 3);
-        sem[i] = c;
-        tam[i] = imp;
-        const base = dir.clone().multiplyScalar(0.64);
-        fios.set([base.x, base.y, base.z, p.x, p.y, p.z], i * 6);
+      const desenhar = (grupo: typeof lista, matP: THREE.ShaderMaterial, matF: THREE.LineBasicMaterial) => {
+        if (!grupo.length) return;
+        const pos = new Float32Array(grupo.length * 3);
+        const sem = new Float32Array(grupo.length);
+        const tam = new Float32Array(grupo.length);
+        const fios = new Float32Array(grupo.length * 6);
+        grupo.forEach((m, i) => {
+          const [a, b, c] = hashId(m.id);
+          const th = a * Math.PI * 2;
+          const ph = Math.acos(2 * b - 1);
+          const dir = new THREE.Vector3(Math.sin(ph) * Math.cos(th), Math.sin(ph) * Math.sin(th), Math.cos(ph));
+          const imp = Math.min(10, Math.max(1, m.importancia)) / 10;
+          const r = 1.18 - imp * 0.32 + c * 0.12;
+          const p = dir.clone().multiplyScalar(r);
+          pos.set([p.x, p.y, p.z], i * 3);
+          sem[i] = c;
+          tam[i] = imp;
+          const base = dir.clone().multiplyScalar(0.64);
+          fios.set([base.x, base.y, base.z, p.x, p.y, p.z], i * 6);
+        });
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        geo.setAttribute('aSemente', new THREE.BufferAttribute(sem, 1));
+        geo.setAttribute('aTam', new THREE.BufferAttribute(tam, 1));
+        const pts = new THREE.Points(geo, matP);
+        pts.frustumCulled = false;
+        const geoFios = new THREE.BufferGeometry();
+        geoFios.setAttribute('position', new THREE.BufferAttribute(fios, 3));
+        nos.add(new THREE.LineSegments(geoFios, matF), pts);
+        if (!pontosNos) pontosNos = pts;
+      };
+      const matRosa = new THREE.ShaderMaterial({
+        vertexShader: NOS_VERT,
+        fragmentShader: PONTO_FRAG,
+        uniforms: { ...uComuns, uCor: { value: ROSA }, uCor2: { value: new THREE.Color('#ffe6f2') }, uOpacidade: { value: 1 } },
+        transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
       });
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-      geo.setAttribute('aSemente', new THREE.BufferAttribute(sem, 1));
-      geo.setAttribute('aTam', new THREE.BufferAttribute(tam, 1));
-      pontosNos = new THREE.Points(geo, matNos);
-      pontosNos.frustumCulled = false;
-      const geoFios = new THREE.BufferGeometry();
-      geoFios.setAttribute('position', new THREE.BufferAttribute(fios, 3));
-      fiosNos = new THREE.LineSegments(geoFios, matFios);
-      nos.add(fiosNos, pontosNos);
+      const matFiosRosa = new THREE.LineBasicMaterial({
+        color: ROSA, transparent: true, opacity: 0.3, blending: THREE.AdditiveBlending, depthWrite: false,
+      });
+      desenhar(lista.filter((m) => !m.rosa), matNos, matFios);
+      desenhar(lista.filter((m) => m.rosa), matRosa, matFiosRosa);
     },
     definirProjetos(projetos) {
       const lista = projetos.slice(0, 60);

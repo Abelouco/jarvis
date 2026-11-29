@@ -1,18 +1,19 @@
 // O que o J.A.R.V.I.S. sabe sobre o próprio núcleo, para não inventar nem pesquisar na web.
 // Cores em packages/nucleo/src/index.ts (apps/desktop/src/nucleo3d.ts só repassa o pacote):
-// memória e lição usam o mesmo ciano #7fd8ff (a lição entra em definirMemorias, sem material próprio);
+// memória e lição: ciano #7fd8ff; criação: rosa #ff7eb6;
 // projeto e tarefa a fazer: dourado #ffc56b; fazendo: azul #5aa9ff; concluída: verde #5cf29a.
 // Pulso criado #6be3b0, apagado #ff6b81; pulso neutro não troca a cor (fica a do estado).
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
 
 /** Fatos do núcleo. No máximo 900 caracteres. O chamador junta a contagem ao vivo. */
 export const SOBRE_O_NUCLEO = [
-  'Núcleo (cérebro 3D). Cada nó é um dado real do dono. Cada pulso é um evento real: verde = algo criado, vermelho = algo apagado; nos outros a descarga fica na cor do estado (também ao começar a pensar).',
-  '- Memórias: pontos ciano, um por memória. Importância de 1 a 10: quanto maior, maior o ponto e mais perto do centro. A posição é fixa, pelo id.',
-  '- Lições do like e do deslike: a mesma cor ciano, no mesmo grupo das memórias. Não são projetos e não têm cor própria. Nascem com importância 4 e crescem até 10 conforme são usadas, então brilham mais. Um ponto ciano novo, perto da esfera, costuma ser uma lição.',
-  '- Projetos ativos: nós dourados, mais afastados. Brilham mais conforme o progresso. Concluído ou arquivado não aparece.',
-  '- Tarefas desse projeto, pontinhos ligados ao nó: dourado = a fazer, azul = fazendo, verde = concluída.',
-  'Partículas soltas no fundo são só ambiente, não são dados.',
+  'Núcleo (cérebro 3D). Cada nó é um dado real do dono. Cada pulso é um evento real: verde = criado, vermelho = apagado; nos outros, a cor do estado.',
+  '- Memórias: pontos ciano (1–10: maior = maior e mais perto do centro; posição fixa pelo id).',
+  '- Lições (like/deslike): mesma cor ciano; nascem com importância 4 e crescem até 10. Não são projetos.',
+  '- Criações (imagens geradas): nós rosa, no grupo das memórias.',
+  '- Projetos ativos: nós dourados afastados (brilho = progresso). Concluído/arquivado some.',
+  '- Tarefas do projeto: dourado = a fazer, azul = fazendo, verde = concluída.',
+  'Partículas soltas no fundo são só ambiente.',
 ].join('\n');
 
 /**

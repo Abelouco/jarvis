@@ -274,6 +274,26 @@ export function blocoTrechos(trechos: Trecho[]): string {
   ].join('\n\n');
 }
 
+
+/** Segunda rodada: só imagens, com consultas já prontas (sem plano). */
+export async function buscarSoImagens(consultas: string[]): Promise<{ imagens: Imagem[]; creditos: number }> {
+  const qs = consultas.filter(Boolean).slice(0, 2);
+  if (!qs.length) return { imagens: [], creditos: 0 };
+  const resultados = await Promise.allSettled(qs.map((q) => tavily(q, true)));
+  const creditos = resultados.filter((r) => r.status === 'fulfilled').length * 2;
+  const imagens: Imagem[] = [];
+  const vistas = new Set<string>();
+  for (const r of resultados) {
+    if (r.status !== 'fulfilled') continue;
+    for (const img of r.value.imagens) {
+      if (imagens.length >= 4 || vistas.has(img.url)) continue;
+      vistas.add(img.url);
+      imagens.push(img);
+    }
+  }
+  return { imagens, creditos };
+}
+
 export function fontesDe(trechos: Trecho[]): Fonte[] {
   return trechos.map((t) => ({ titulo: t.titulo || new URL(t.url).hostname, url: t.url }));
 }

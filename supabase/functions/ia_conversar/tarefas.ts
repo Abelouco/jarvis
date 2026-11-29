@@ -43,6 +43,8 @@ export interface ResultadoFerramenta {
   fatos: Record<string, unknown>;
   texto: string;
   ids: string[];
+  /** Pedido para o app do PC (ex.: abrir URL do Google). */
+  acao?: { tipo: 'abrir_url'; url: string };
 }
 
 export interface Acao {

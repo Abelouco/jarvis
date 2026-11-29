@@ -132,6 +132,22 @@ async function executar(cmd: PcComando): Promise<Record<string, unknown>> {
     });
     return { aberto };
   }
+  if (cmd.kind === 'salvar_criacao') {
+    const caminho = await invoke<string>('pc_salvar_criacao', {
+      nome: String(args.nome ?? ''),
+      base64: String(args.base64 ?? ''),
+    });
+    const id = String(args.id ?? '');
+    if (id && caminho) {
+      await jarvis.criacoes.marcarCaminho(id, caminho).catch((e) =>
+        console.warn('criacao: não atualizei local_path', e));
+    }
+    return { caminho };
+  }
+  if (cmd.kind === 'apagar_criacao') {
+    await invoke('pc_apagar_criacao', { caminho: String(args.caminho ?? '') });
+    return { apagado: true };
+  }
   throw new Error('Pedido de computador desconhecido.');
 }
 

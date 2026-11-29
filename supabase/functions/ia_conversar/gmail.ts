@@ -185,17 +185,17 @@ export async function tokenGoogle(sb: SupabaseClient): Promise<string> {
   const { data: integ } = await sb.from('integrations').select('id, status, scopes')
     .eq('provider', 'google').is('deleted_at', null).maybeSingle();
   if (!integ || integ.status === 'revogada') {
-    throw new ErroGoogle('O Google não está conectado, Senhor. Clique em "Conectar Google" no topo do app.');
+    throw new ErroGoogle('O Google não está conectado, Senhor. Diga "conecta meu Google" na conversa.');
   }
   if (integ.status === 'expirada') {
-    throw new ErroGoogle('O acesso ao Google expirou ou foi tirado. Clique em "Reconectar Google" no topo do app.');
+    throw new ErroGoogle('O acesso ao Google expirou ou foi tirado. Diga "conecta meu Google" na conversa.');
   }
   const guardado = cacheToken.get(integ.id);
   if (guardado && guardado.ate > Date.now() + 30_000) return guardado.token;
 
   const svc = await servico();
   const { data: refresh, error } = await svc.rpc('integracao_ler_token', { p_integracao: integ.id });
-  if (error || !refresh) throw new ErroGoogle('Não achei o acesso ao Google guardado. Clique em "Reconectar Google" no topo do app.');
+  if (error || !refresh) throw new ErroGoogle('Não achei o acesso ao Google guardado. Diga "conecta meu Google" na conversa.');
   const r = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -209,7 +209,7 @@ export async function tokenGoogle(sb: SupabaseClient): Promise<string> {
     if (tok.error === 'invalid_grant') {
       // O dono tirou o acesso no Google (ou ele venceu): o botão do topo passa a pedir "Reconectar".
       await svc.from('integrations').update({ status: 'expirada', last_error: 'invalid_grant' }).eq('id', integ.id);
-      throw new ErroGoogle('O Google não aceita mais o acesso guardado. Clique em "Reconectar Google" no topo do app.');
+      throw new ErroGoogle('O Google não aceita mais o acesso guardado. Diga "conecta meu Google" na conversa.');
     }
     console.error('gmail: renovar token falhou', r.status, tok.error);
     throw new ErroGoogle(`O Google não respondeu agora (${tok.error ?? r.status}). Tente de novo em instantes.`);
