@@ -425,10 +425,12 @@ Deno.serve(async (req) => {
     msBusca = tempos.busca;
     msImagens = 0;
     // Passo A do filtro de imagens em paralelo com a escrita da resposta.
-    const filtroPromessa = querImagens && imagens.length
+    const filtroPromessa = querImagens
       ? (async () => {
         const t0 = Date.now();
-        let filtradas = await filtrarImagensCoerentes(texto, imagens).catch(() => imagens.slice(0, 6));
+        let filtradas = imagens.length
+          ? await filtrarImagensCoerentes(texto, imagens).catch(() => imagens.slice(0, 6))
+          : [];
         if (!filtradas.length) {
           const extras = await consultasImagemExtras(texto).catch(() => [] as string[]);
           if (extras.length) {
@@ -436,7 +438,7 @@ Deno.serve(async (req) => {
             if (segunda.creditos) await registrarUso(sb, userId, 'tavily', segunda.creditos, segunda.creditos);
             const novas = segunda.imagens.filter((img) => !imagens.some((x) => x.url === img.url));
             imagens = [...imagens, ...novas];
-            filtradas = await filtrarImagensCoerentes(texto, imagens).catch(() => []);
+            filtradas = novas.length ? await filtrarImagensCoerentes(texto, novas).catch(() => []) : [];
           }
         }
         msImagens = Date.now() - t0;

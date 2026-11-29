@@ -716,25 +716,33 @@ fn tecla(vk: u16) -> Result<(), String> {
     }
 }
 
-/// Raiz permitida para criações. Nada fora disso.
+/// Raiz permitida para criaÃ§Ãµes. Nada fora disso.
 pub fn raiz_criacoes() -> std::path::PathBuf {
     std::path::PathBuf::from(r"D:\JARVIS\Criacoes")
 }
 
-/// Confere se o caminho canônico fica dentro de D:\JARVIS\Criacoes (sem ..).
+/// Confere se o caminho canÃ´nico fica dentro de D:\JARVIS\Criacoes (sem ..).
 pub fn caminho_dentro_criacoes(caminho: &std::path::Path) -> Result<std::path::PathBuf, String> {
     let raiz = raiz_criacoes();
     if !std::path::Path::new(r"D:\").exists() {
-        return Err("disco D: não encontrado".into());
+        return Err("disco D: nÃ£o encontrado".into());
+    }
+    // Antes de criar qualquer pasta: o caminho tem de comeÃ§ar na raiz e nÃ£o ter "..".
+    if caminho
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+        || !caminho.starts_with(&raiz)
+    {
+        return Err("O arquivo precisa ficar em D:\\JARVIS\\Criacoes.".into());
     }
     let _ = std::fs::create_dir_all(&raiz);
-    let raiz_c = raiz.canonicalize().map_err(|e| format!("Pasta Criacoes inválida: {e}"))?;
+    let raiz_c = raiz.canonicalize().map_err(|e| format!("Pasta Criacoes invÃ¡lida: {e}"))?;
     let canon = if caminho.exists() {
-        caminho.canonicalize().map_err(|e| format!("Caminho inválido: {e}"))?
+        caminho.canonicalize().map_err(|e| format!("Caminho invÃ¡lido: {e}"))?
     } else {
         let pai = caminho.parent().ok_or_else(|| "Caminho sem pasta".to_string())?;
-        std::fs::create_dir_all(pai).map_err(|e| format!("Não criei a pasta: {e}"))?;
-        let pai_c = pai.canonicalize().map_err(|e| format!("Pasta inválida: {e}"))?;
+        std::fs::create_dir_all(pai).map_err(|e| format!("NÃ£o criei a pasta: {e}"))?;
+        let pai_c = pai.canonicalize().map_err(|e| format!("Pasta invÃ¡lida: {e}"))?;
         pai_c.join(caminho.file_name().ok_or_else(|| "Sem nome de arquivo".to_string())?)
     };
     if !canon.starts_with(&raiz_c) {
@@ -756,19 +764,19 @@ fn mes_do_nome(nome: &str) -> String {
 pub fn pc_salvar_criacao(nome: String, base64: String) -> Result<String, String> {
     let nome = nome.trim();
     if nome.is_empty() || nome.contains("..") || nome.contains('/') || nome.contains('\\') {
-        return Err("Nome de arquivo inválido.".into());
+        return Err("Nome de arquivo invÃ¡lido.".into());
     }
     if !std::path::Path::new(r"D:\").exists() {
-        return Err("disco D: não encontrado".into());
+        return Err("disco D: nÃ£o encontrado".into());
     }
     let pasta = raiz_criacoes().join("imagens").join(mes_do_nome(nome));
-    std::fs::create_dir_all(&pasta).map_err(|e| format!("Não criei a pasta: {e}"))?;
+    std::fs::create_dir_all(&pasta).map_err(|e| format!("NÃ£o criei a pasta: {e}"))?;
     let destino = caminho_dentro_criacoes(&pasta.join(nome))?;
-    let bytes = STANDARD.decode(base64.trim()).map_err(|_| "Base64 inválido.".to_string())?;
+    let bytes = STANDARD.decode(base64.trim()).map_err(|_| "Base64 invÃ¡lido.".to_string())?;
     if bytes.len() > 15_000_000 {
         return Err("Imagem grande demais.".into());
     }
-    std::fs::write(&destino, &bytes).map_err(|e| format!("Não gravei o arquivo: {e}"))?;
+    std::fs::write(&destino, &bytes).map_err(|e| format!("NÃ£o gravei o arquivo: {e}"))?;
     Ok(destino.to_string_lossy().to_string())
 }
 
@@ -781,7 +789,9 @@ pub fn pc_apagar_criacao(caminho: String) -> Result<(), String> {
         return Ok(());
     }
     let path = canon.to_string_lossy().replace('\'', "''");
+    use std::os::windows::process::CommandExt;
     let status = std::process::Command::new("powershell")
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW: sem janela piscando
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -792,9 +802,9 @@ pub fn pc_apagar_criacao(caminho: String) -> Result<(), String> {
             ),
         ])
         .status()
-        .map_err(|e| format!("Não movi para a Lixeira: {e}"))?;
+        .map_err(|e| format!("NÃ£o movi para a Lixeira: {e}"))?;
     if !status.success() {
-        return Err("Não movi o arquivo para a Lixeira.".into());
+        return Err("NÃ£o movi o arquivo para a Lixeira.".into());
     }
     Ok(())
 }
@@ -803,14 +813,14 @@ pub fn pc_apagar_criacao(caminho: String) -> Result<(), String> {
 #[tauri::command]
 pub fn pc_salvar_criacao(nome: String, base64: String) -> Result<String, String> {
     let _ = (nome, base64);
-    Err("Salvar criação ainda só funciona no Windows.".into())
+    Err("Salvar criaÃ§Ã£o ainda sÃ³ funciona no Windows.".into())
 }
 
 #[cfg(not(windows))]
 #[tauri::command]
 pub fn pc_apagar_criacao(caminho: String) -> Result<(), String> {
     let _ = caminho;
-    Err("Apagar criação ainda só funciona no Windows.".into())
+    Err("Apagar criaÃ§Ã£o ainda sÃ³ funciona no Windows.".into())
 }
 
 #[cfg(test)]
