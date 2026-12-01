@@ -22,6 +22,7 @@ import { pareceEmail } from './email.ts'; // e e-mail pelo Gmail (Fase 4); impor
 import { pareceFinancas, verificarCategoria } from './financas.ts'; // e finanças (Fase 4 · etapa 6)
 import { pareceComputador, PEDE_TELA, sessaoControleAtiva, verTelaDireto } from './computador.ts'; // e o PC (Fase 4 · etapa 7); importar já registra
 import './criacao.ts'; // criação de imagens (Fase 4 · etapa 9)
+import './conversas.ts'; // listar, renomear e apagar o histórico de conversas
 import { blocoLicoes, licoesAtivas, registrarFeedback, type Licao } from './licoes.ts'; // e lições (Fase 4)
 import { contagemDoNucleo, PERGUNTA_SOBRE_SI, SOBRE_O_NUCLEO } from './autoconhecimento.ts';
 import {

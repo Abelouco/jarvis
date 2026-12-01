@@ -1104,3 +1104,15 @@ test('criação: código com conversar falso devolve bloco e o planejador escolh
   assert.deepEqual(r.ids, []);
   assert.equal('criacoes' in r.fatos, false);
 });
+
+test('conversas: acha pela palavra do título, "a última" é a mais recente, sem par devolve null', async () => {
+  const { acharConversa } = await import('./conversas.ts');
+  const lista = [
+    { id: '1', title: 'Imagem do Neymar', updated_at: '2026-12-01' },
+    { id: '2', title: 'Finanças de novembro', updated_at: '2026-11-30' },
+  ];
+  assert.equal(acharConversa(lista, 'a do neymar')?.id, '1');
+  assert.equal(acharConversa(lista, 'financas')?.id, '2');
+  assert.equal(acharConversa(lista, 'a última')?.id, '1');
+  assert.equal(acharConversa(lista, 'receita de bolo'), null);
+});

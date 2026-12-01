@@ -23,7 +23,7 @@ import { htmlFinancas, ligarAbaFinancas } from './abaFinancas';
 import { aplicarTema, ligarBotaoTema, temaSalvo } from './tema';
 import { criarAvaliacao } from './avaliacao';
 import { abrirConexaoGoogle } from './conexoes';
-import { aquecerCriacoes, htmlCriacoes, ligarCliquesCriacao, nosCriacoes } from './criacoesChat';
+import { aquecerCriacoes, htmlCriacoes, ligarCliquesCriacao } from './criacoesChat';
 import { htmlConversas, ligarConversas } from './conversas';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
@@ -655,11 +655,9 @@ async function desenharMemorias() {
   if (tela !== 'painel') return;
   // Cada memória real é um nó do cérebro.
   // As lições do like/deslike também são nós (brilham mais conforme são usadas).
-  const nosCria = await nosCriacoes().catch(() => [] as { id: string; importancia: number }[]);
   nucleo?.definirMemorias([
     ...lista.map((m) => ({ id: m.id, importancia: m.importance })),
     ...nosLicoes,
-    ...nosCria.map((n) => ({ id: n.id, importancia: n.importancia, rosa: true as const })),
   ]);
   const assinatura = `${memoriaConfirmando}|${licaoConfirmando}|`
     + lista.map((m) => `${m.id}:${m.updated_at}`).join(',')
@@ -682,15 +680,7 @@ async function desenharMemorias() {
         <ul class="lista">${licoesAba.map(itemLicao).join('')}</ul>
       </section>`
     : '';
-    let criaHtml = '';
-  try {
-    const cria = await jarvis.criacoes.listar(30);
-    if (cria.length) {
-      criaHtml = `<section class="secao"><h3>Criações <b>${cria.length}</b></h3><ul class="lista">${cria.map((c) =>
-        `<li class="memoria"><div class="memoria-corpo"><div class="memoria-titulo">${esc(c.prompt)}</div><div class="memoria-quando">${c.status}${c.local_path ? ' · no PC' : ''}</div></div></li>`).join('')}</ul></section>`;
-    }
-  } catch { /* sem rede */ }
-  $<HTMLDivElement>('#memorias').innerHTML = memorias + licoes + criaHtml;
+  $<HTMLDivElement>('#memorias').innerHTML = memorias + licoes;
 }
 
 /** Fontes da pesquisa na web, embaixo da resposta. */

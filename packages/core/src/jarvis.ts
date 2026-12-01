@@ -623,6 +623,12 @@ export function criarJarvis({ db, sessao, versaoApp }: OpcoesJarvis) {
         `select id from conversations where deleted_at is null order by updated_at desc limit 1`,
       );
       conversaAtual = c?.id ?? null;
+    } else if (conversaAtual) {
+      // Apagada por fora (pela conversa ou em outro aparelho): começa uma nova.
+      const [viva] = await db.consultar<{ id: string }>(
+        `select id from conversations where id = ? and deleted_at is null`, [conversaAtual],
+      );
+      if (!viva) conversaAtual = null;
     }
     return conversaAtual;
   }
