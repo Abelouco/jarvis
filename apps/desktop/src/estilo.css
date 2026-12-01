@@ -302,6 +302,10 @@ input { font: inherit; }
   transition: 0.2s;
 }
 .check:hover { border-color: var(--ciano); box-shadow: 0 0 0 4px rgba(var(--rgb-ciano-forte), 0.1); }
+/* Concluída: círculo verde com o ✓, entra com um "pop"; clicar de novo reabre. */
+.tarefa.feita .check { color: #04130b; background: #5cf29a; border-color: #5cf29a; animation: check-pop 0.32s cubic-bezier(.2,1.6,.4,1); }
+.tarefa.feita .check:hover { box-shadow: 0 0 0 4px rgba(92, 242, 154, 0.18); }
+@keyframes check-pop { 0% { transform: scale(0.6); } 100% { transform: scale(1); } }
 .tarefa .titulo { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .tarefa .tag { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--c); opacity: 0.8; }
 .tarefa .apagar { border: 0; background: none; color: var(--apagado); font-size: 18px; padding: 0 4px; opacity: 0; transition: 0.15s; }

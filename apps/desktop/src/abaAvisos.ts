@@ -197,6 +197,11 @@ export function ligarAbaAvisos(raiz: HTMLElement, op: { selo?: (n: number) => vo
         erroEl.hidden = false;
         return;
       }
+      // Aba aberta = avisos vistos: marca sozinho e o número some.
+      if (!raiz.hidden && naoLidos > 0) {
+        await jarvis.avisos.marcarLidos().catch(() => undefined);
+        naoLidos = 0;
+      }
       op.selo?.(naoLidos);
       lidosBtn.hidden = naoLidos <= 0;
       desenharHistorico(avisos);

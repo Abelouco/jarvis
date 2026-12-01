@@ -236,26 +236,6 @@ function criarCampo(cfg: CampoCfg, uComuns: Record<string, THREE.IUniform>) {
 
 // ---------- poeira (partículas soltas no volume) ----------
 
-const POEIRA_VERT = /* glsl */ `
-attribute float aSemente;
-uniform float uTempo;
-uniform float uPulso;
-uniform float uDpr;
-varying float vAlfa;
-varying float vBrilho;
-void main() {
-  vec3 p = position;
-  float a = uTempo * (0.03 + aSemente * 0.05);
-  p.xy = mat2(cos(a), -sin(a), sin(a), cos(a)) * p.xy;
-  p *= 1.0 + uPulso * 0.12 * aSemente;
-  vec4 mv = modelViewMatrix * vec4(p, 1.0);
-  gl_Position = projectionMatrix * mv;
-  gl_PointSize = uDpr * (1.0 + aSemente * 2.2) * (6.0 / -mv.z);
-  vAlfa = (0.25 + 0.6 * aSemente) * (0.6 + 0.4 * sin(uTempo * (1.0 + aSemente * 2.0) + aSemente * 40.0));
-  vBrilho = 0.6 + uPulso;
-}
-`;
-
 // ---------- nós de memória ----------
 
 const NOS_VERT = /* glsl */ `
@@ -367,32 +347,6 @@ export function criarNucleo(renderer: THREE.WebGLRenderer, op: OpcoesNucleo): Nu
   ];
   campos.forEach((c) => conjunto.add(c.pts));
 
-  // Poeira no volume.
-  {
-    const n = Math.round(900 * dens);
-    const pos = new Float32Array(n * 3);
-    const sem = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      const r = 0.9 + Math.pow(Math.random(), 0.7) * 2.6;
-      const th = Math.random() * Math.PI * 2;
-      const ph = Math.acos(2 * Math.random() - 1);
-      pos.set([r * Math.sin(ph) * Math.cos(th), r * Math.sin(ph) * Math.sin(th), r * Math.cos(ph) * 0.6], i * 3);
-      sem[i] = Math.random();
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute('aSemente', new THREE.BufferAttribute(sem, 1));
-    const mat = new THREE.ShaderMaterial({
-      vertexShader: POEIRA_VERT,
-      fragmentShader: PONTO_FRAG,
-      uniforms: { ...uComuns, uCor: { value: TEAL }, uCor2: { value: CIANO }, uOpacidade: { value: 0.6 } },
-      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    });
-    const p = new THREE.Points(geo, mat);
-    p.frustumCulled = false;
-    conjunto.add(p);
-  }
-
   // Esfera geodésica: arestas + vértices cintilando + brilho interno.
   const esfera = new THREE.Group();
   conjunto.add(esfera);
@@ -428,6 +382,9 @@ export function criarNucleo(renderer: THREE.WebGLRenderer, op: OpcoesNucleo): Nu
   // Nós de memória: pontos em volta da esfera, cada um ligado a ela por um filamento.
   const nos = new THREE.Group();
   esfera.add(nos);
+  // Memórias e criações num grupo só delas: redesenhar as memórias não pode apagar os projetos.
+  const nosMem = new THREE.Group();
+  nos.add(nosMem);
   const matNos = new THREE.ShaderMaterial({
     vertexShader: NOS_VERT,
     fragmentShader: PONTO_FRAG,
@@ -595,9 +552,9 @@ export function criarNucleo(renderer: THREE.WebGLRenderer, op: OpcoesNucleo): Nu
       const assinatura = lista.map((m) => `${m.id}:${m.importancia}:${m.rosa ? 1 : 0}`).join(',');
       if (assinatura === assinaturaNos) return;
       assinaturaNos = assinatura;
-      while (nos.children.length) {
-        const ch = nos.children[0]!;
-        nos.remove(ch);
+      while (nosMem.children.length) {
+        const ch = nosMem.children[0]!;
+        nosMem.remove(ch);
         if ((ch as THREE.Points).geometry) (ch as THREE.Points).geometry.dispose();
       }
       pontosNos = null;
@@ -632,7 +589,7 @@ export function criarNucleo(renderer: THREE.WebGLRenderer, op: OpcoesNucleo): Nu
         pts.frustumCulled = false;
         const geoFios = new THREE.BufferGeometry();
         geoFios.setAttribute('position', new THREE.BufferAttribute(fios, 3));
-        nos.add(new THREE.LineSegments(geoFios, matF), pts);
+        nosMem.add(new THREE.LineSegments(geoFios, matF), pts);
         if (!pontosNos) pontosNos = pts;
       };
       const matRosa = new THREE.ShaderMaterial({
