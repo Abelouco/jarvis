@@ -178,7 +178,7 @@ export function htmlFinancas(): string {
       <input class="fn-busca" type="search" placeholder="Buscar" aria-label="Buscar lançamento" />
       <select class="fn-filtro-tipo" aria-label="Filtrar por tipo">
         <option value="">Todos</option><option value="despesa">Despesas</option>
-        <option value="receita">Receitas</option><option value="transferencia">Transferências</option>
+        <option value="receita">Receitas</option>
       </select>
       <div class="fn-filtro">
         <button type="button" class="fn-filtro-conta" aria-haspopup="listbox" aria-expanded="false">Todas as contas</button>
@@ -193,7 +193,8 @@ export function htmlFinancas(): string {
 type ContaPainel = ContaFin & { saldo: number };
 
 export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) {
-  const $ = <T extends Element>(s: string) => raiz.querySelector<T>(s)!;
+  // Menus flutuantes vão para o <body> ao abrir (menuFlutuante.ts); por isso procura lá também.
+  const $ = <T extends Element>(s: string) => (raiz.querySelector<T>(s) ?? document.body.querySelector<T>(s))!;
 
   let mes = mesDe(hojeSP());
   let painel: PainelFinancas | null = null;
@@ -330,7 +331,9 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
   }
   function desenharTabela() {
     const box = $<HTMLElement>('.fn-tabela');
-    const doMes = lancs.filter((l) => mesDe(l.occurred_on) === mes);
+    // Extrato contínuo: o mês escolhido e o anterior, como num banco. Na virada do mês ele não some.
+    const mesAntExtrato = mesDe(somarMeses(`${mes}-01`, -1));
+    const doMes = lancs.filter((l) => { const m = mesDe(l.occurred_on); return m === mes || m === mesAntExtrato; });
     if (!doMes.length) {
       const nome = new Date(`${mes}-15T12:00:00Z`).toLocaleDateString('pt-BR', { month: 'long', timeZone: 'UTC' });
       box.innerHTML = `<button type="button" class="fn-vazio-acao" data-vazio="lancar"><span class="fn-vazio-icone" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 5v14M5 12h14"/></svg></span><span>Nada lançado em ${esc(nome)}. Lance o primeiro.</span></button>`;
@@ -477,12 +480,18 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
         jarvis.financas.lancamentos(somarMeses(`${mes}-01`, -5), somarMeses(`${mes}-01`, 72, 31)),
         jarvis.financas.garantirCategoriasPadrao().catch(() => categorias),
       ]);
-      painel = p; lancs = ls; categorias = cats; erro(''); aplicar();
+      painel = p; lancs = ls; categorias = cats; erro('');
     } catch (e) {
       erro(`Sem conexão com o servidor agora (${e instanceof Error ? e.message : e}).`);
+      return;
     } finally {
       carregando = false;
       if (denovo) { denovo = false; void carregar(); }
+    }
+    try { aplicar(); } catch (e) {
+      assinatura = '';
+      console.error('finanças: erro ao desenhar', e);
+      erro(`Não consegui mostrar a aba agora (${e instanceof Error ? e.message : e}). Tente trocar de aba e voltar.`);
     }
   }
 
