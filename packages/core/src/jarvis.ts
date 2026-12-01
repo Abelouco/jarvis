@@ -12,6 +12,7 @@ import {
   dataAposConcluir, deslocarLembrete, hojeSP, instanteSP, lembreteDaTarefa, normalizarRecorrencia, partesSP, primeiraData,
   proximaData, type Recorrencia,
 } from './recorrencia';
+import { apagarConversaLocal, renomearConversaLocal } from './conversas';
 
 export interface OpcoesJarvis {
   db: BancoLocal;
@@ -809,6 +810,55 @@ export function criarJarvis({ db, sessao, versaoApp }: OpcoesJarvis) {
       if (relogioPendente) clearTimeout(relogioPendente);
       relogioPendente = null;
       avisar();
+    },
+    /** Id da conversa aberta. null = conversa nova, gravada só na primeira mensagem. */
+    async idAtual(): Promise<string | null> {
+      return idConversaAtual();
+    },
+    /** Conversas vivas, da mais recente para a mais antiga. */
+    async listarConversas(): Promise<{ id: string; title: string; updated_at: string }[]> {
+      return db.consultar(
+        `select id, coalesce(title, '') as title, updated_at from conversations
+         where deleted_at is null order by updated_at desc`,
+      );
+    },
+    /** Passa a ser a conversa atual. As mensagens dela carregam e a tela é avisada. */
+    async abrirConversa(id: string) {
+      const [c] = await db.consultar<{ id: string }>(
+        `select id from conversations where id = ? and deleted_at is null`,
+        [id],
+      );
+      if (!c || conversaAtual === id) {
+        if (c) avisar();
+        return;
+      }
+      conversaAtual = id;
+      erroChat = null;
+      if (relogioPendente) clearTimeout(relogioPendente);
+      relogioPendente = null;
+      avisar();
+      void retomarPendente();
+    },
+    /**
+     * Corta as pontas, limita a 80 caracteres e recusa título vazio.
+     * Devolve false quando o título não serve (nada é gravado).
+     */
+    async renomearConversa(id: string, titulo: string): Promise<boolean> {
+      const ok = await renomearConversaLocal(db, id, titulo, agora());
+      if (ok) mudouLocal();
+      return ok;
+    },
+    /** Exclusão suave da conversa e das mensagens. Se era a atual, abre a mais recente ou uma nova. */
+    async apagarConversa(id: string) {
+      const atual = await idConversaAtual();
+      const proxima = await apagarConversaLocal(db, id, atual, agora());
+      if (atual === id) {
+        conversaAtual = proxima;
+        erroChat = null;
+        if (relogioPendente) clearTimeout(relogioPendente);
+        relogioPendente = null;
+      }
+      mudouLocal();
     },
     /**
      * Envia uma pergunta. Se houver outra em aberto, responde aquela primeiro.

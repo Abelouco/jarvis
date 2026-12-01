@@ -5,8 +5,18 @@ import { conversar } from './provedores.ts';
 import { normalizar } from './sensivel.ts';
 import { falha, recibo, registrar, type Ctx, type ResultadoFerramenta } from './tarefas.ts';
 
-const DETECTOR = /\b(gera|gerar|crie|cria|criar|faz|fazer|desenha|desenhar|pinta|pintar)\b.{0,40}\b(imagem|imagens|desenho|desenhos|wallpaper|papel de parede|ilustracao|foto|retrato)\b|\b(imagem|desenho|wallpaper) (de|do|da)\b/;
-export const pareceCriacao = (texto: string) => DETECTOR.test(normalizar(texto));
+const DETECTOR_IMAGEM = /\b(gera|gerar|crie|cria|criar|faz|fazer|desenha|desenhar|pinta|pintar)\b.{0,40}\b(imagem|imagens|desenho|desenhos|wallpaper|papel de parede|ilustracao|foto|retrato)\b|\b(imagem|desenho|wallpaper) (de|do|da)\b/;
+const DETECTOR_CODIGO = /\b(cria|criar|crie|escreve|escreva|escrever|faz|faca|fazer|gera|gere|gerar|monte|monta|montar)\b.{0,80}\b(codigo|codigos|script|scripts|programa|programas)\b/;
+const DETECTOR = new RegExp(`(?:${DETECTOR_IMAGEM.source})|(?:${DETECTOR_CODIGO.source})`);
+export const pareceCriacao = (texto: string) => DETECTOR_IMAGEM.test(normalizar(texto));
+export const pareceCodigo = (texto: string) => DETECTOR_CODIGO.test(normalizar(texto));
+
+/** A mesma escolha que a regra do planejador descreve, para os exemplos dos testes. */
+export function escolherCriacao(texto: string): 'criacao_codigo' | 'criacao_imagem' | null {
+  if (pareceCodigo(texto)) return 'criacao_codigo';
+  if (pareceCriacao(texto)) return 'criacao_imagem';
+  return null;
+}
 
 // Ordem de tentativa: o melhor primeiro; se falhar ou acabar a cota dele, o próximo.
 // FLUX.2 [dev] recebe multipart; os outros, JSON.
@@ -153,6 +163,47 @@ export async function criacaoImagem(
   );
 }
 
+const MODELO_CODIGO = 'openai/gpt-oss-120b';
+const SISTEMA_CODIGO = [
+  'Você escreve o código completo e comentado em português.',
+  'Se a linguagem não for pedida, escolha a mais adequada: Python para scripts em geral e PowerShell para tarefas do Windows.',
+  'Responda com um bloco de código Markdown (a linguagem na cerca) e, depois dele, 1 a 3 linhas de como usar.',
+  'Não grave arquivo e não execute o código.',
+].join(' ');
+
+function comoBloco(texto: string, linguagem: string): string {
+  const t = texto.trim();
+  if (t.includes('```')) return t;
+  return `\`\`\`${linguagem.trim().toLowerCase()}\n${t}\n\`\`\``;
+}
+
+/** Código na resposta do chat. Não grava arquivo nem linha em `creations`. */
+export async function criacaoCodigo(
+  _ctx: Ctx,
+  args: Record<string, unknown>,
+  deps: { conversar?: typeof conversar } = {},
+): Promise<ResultadoFerramenta> {
+  const pedido = String(args.pedido ?? '').trim();
+  if (!pedido) return falha('criacao_codigo', 'O que o código deve fazer?');
+  const linguagem = String(args.linguagem ?? '').trim();
+  const falar = deps.conversar ?? conversar;
+  const r = await falar('groq', [
+    { role: 'system', content: SISTEMA_CODIGO },
+    { role: 'user', content: linguagem ? `Linguagem: ${linguagem}\n\n${pedido}` : pedido },
+  ], { temperatura: 0.2, maxTokens: 4000, modelo: MODELO_CODIGO });
+  if (!r.ok || !r.texto.trim()) {
+    return falha('criacao_codigo', r.ok ? 'O modelo não devolveu código.' : r.erro);
+  }
+  return {
+    ferramenta: 'criacao_codigo',
+    ok: true,
+    resumo: 'código',
+    fatos: { linguagem: linguagem || null },
+    texto: comoBloco(r.texto, linguagem),
+    ids: [],
+  };
+}
+
 async function listar(ctx: Ctx, quantos = 8): Promise<ResultadoFerramenta> {
   const n = Math.min(Math.max(Number(quantos) || 8, 1), 20);
   const { data, error } = await ctx.sb.from('creations')
@@ -171,15 +222,18 @@ async function listar(ctx: Ctx, quantos = 8): Promise<ResultadoFerramenta> {
 registrar({
   ferramentas: `
 criacao_imagem {pedido: "o que desenhar", quantidade?: 1..4}
+criacao_codigo {pedido: "o que o código deve fazer", linguagem?: "python"|"powershell"|...}
 criacao_listar {quantos?: número}`,
   regras: [
     '- IMAGEM NOVA: "gera/cria/faz uma imagem/desenho/wallpaper de…" -> criacao_imagem. Não diga que não consegue gerar imagens.',
+    '- CÓDIGO NOVO: "cria/escreve/faz um código/script/programa que…" -> criacao_codigo, não computador_digitar. Pedido de explicar código é conversa normal, não esta ferramenta. Não grave arquivo e não execute.',
     '- "minhas criações"/"imagens que você fez" -> criacao_listar.',
     '- Pedir imagem da web (mapa, foto de algo real) é pesquisa, não criacao_imagem.',
   ],
   detector: DETECTOR,
   executores: {
     criacao_imagem: (ctx, a) => criacaoImagem(ctx, a),
+    criacao_codigo: (ctx, a) => criacaoCodigo(ctx, a),
     criacao_listar: (ctx, a) => listar(ctx, Number(a.quantos)),
   },
   desfazer: {

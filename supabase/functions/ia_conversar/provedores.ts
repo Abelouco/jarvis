@@ -115,6 +115,8 @@ export interface OpcoesConversa {
   json?: boolean;
   temperatura?: number;
   maxTokens?: number;
+  /** Se vier, usa este modelo em vez do preferido da conta. */
+  modelo?: string;
 }
 
 /** Chama o provedor. Se o modelo foi aposentado, recarrega a lista e tenta uma vez de novo. */
@@ -135,7 +137,7 @@ export async function conversar(nome: NomeProvedor, mensagens: MensagemIA[], op:
       signal: AbortSignal.timeout(p.timeoutMs),
     });
 
-  let modelo = await escolherModelo(p, chave);
+  let modelo = op.modelo || await escolherModelo(p, chave);
   let r: Response;
   try {
     r = await chamar(modelo);

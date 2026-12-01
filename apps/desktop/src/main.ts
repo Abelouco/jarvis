@@ -24,6 +24,7 @@ import { aplicarTema, ligarBotaoTema, temaSalvo } from './tema';
 import { criarAvaliacao } from './avaliacao';
 import { abrirConexaoGoogle } from './conexoes';
 import { aquecerCriacoes, htmlCriacoes, ligarCliquesCriacao, nosCriacoes } from './criacoesChat';
+import { htmlConversas, ligarConversas } from './conversas';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
 aplicarTema(temaSalvo());
@@ -240,7 +241,7 @@ async function montarPainel() {
             </div>
             <nav class="abas-painel" id="abas">
               <button type="button" data-aba="hoje">Hoje</button>
-              <button type="button" data-aba="conversa">Conversa</button>
+              <button type="button" data-aba="conversa">Chat</button>
               <button type="button" data-aba="tarefas">Tarefas</button>
               <button type="button" data-aba="projetos">Projetos</button>
               <button type="button" data-aba="avisos">Avisos</button>
@@ -249,6 +250,8 @@ async function montarPainel() {
             </nav>
             <div class="vista" id="vista-hoje">${htmlHoje()}</div>
             <div class="vista" id="vista-conversa">
+              ${htmlConversas()}
+              <div class="cv-miolo">
               <div class="chat" id="chat"></div>
               <div class="chat-rodape">
                 <p class="aviso" id="erro-chat"></p>
@@ -258,6 +261,7 @@ async function montarPainel() {
                   <button type="button" class="microfone" id="microfone" title="Falar (Ctrl+Espaço)"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></button>
                   <button class="adicionar" id="enviar-chat" title="Enviar (Enter)">↑</button>
                 </form>
+              </div>
               </div>
             </div>
             <div class="vista" id="vista-memoria">
@@ -456,6 +460,14 @@ async function montarPainel() {
     jarvis.chat.novaConversa();
     campoFala.focus();
   };
+  ligarConversas($<HTMLElement>('#vista-conversa'), {
+    aoTrocar: () => {
+      assinaturaChat = '';
+      qtdMensagensDesenhadas = -1;
+      mensagensVistas = new Set();
+      campoFala.focus();
+    },
+  });
 
   // ---------- abas ----------
   const mostrarAba = () => {

@@ -943,7 +943,7 @@ test('pesquisa: imagem só quando o dono pede', () => {
 
 
 import { filtrarImagens, filtrarPorDescricao } from './imagens.ts';
-import { nomeArquivoCriacao } from './criacao.ts';
+import { criacaoCodigo, escolherCriacao, nomeArquivoCriacao } from './criacao.ts';
 import type { Imagem } from './busca.ts';
 
 test('imagens: passo A mantém só as que a descrição combina', async () => {
@@ -1069,4 +1069,38 @@ test('criação: fetch ok guarda no bucket sem salvar no PC; FLUX.2 primeiro (fo
   assert.equal(r2.ok, false);
   assert.match(r2.texto, /cota de imagens de hoje/i);
   assert.equal(creationStatus, 'erro');
+});
+
+test('criação: código com conversar falso devolve bloco e o planejador escolhe nos exemplos', async () => {
+  for (const [texto, ferramenta] of [
+    ['cria um código que soma dois números', 'criacao_codigo'],
+    ['escreve um script que lista a pasta', 'criacao_codigo'],
+    ['faz um programa em python que lê um csv', 'criacao_codigo'],
+    ['explica esse código', null],
+    ['o que esse código faz?', null],
+    ['cria uma imagem de um gato', 'criacao_imagem'],
+  ] as const) {
+    assert.equal(escolherCriacao(texto), ferramenta, texto);
+    assert.equal(pareceTarefa(texto, false), ferramenta !== null, texto);
+  }
+
+  let modelo = '';
+  const r = await criacaoCodigo({ sb: {} as never, hoje: '2026-11-30' }, { pedido: 'soma dois números', linguagem: 'python' }, {
+    conversar: (async (nome, _msgs, op) => {
+      modelo = `${nome}:${op?.modelo ?? ''}`;
+      return {
+        ok: true as const,
+        texto: '```python\nprint(1 + 2)  # soma\n```\nSalve como soma.py e rode `python soma.py`.',
+        modelo: 'openai/gpt-oss-120b',
+        tokens: 12,
+      };
+    }) as never,
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.ferramenta, 'criacao_codigo');
+  assert.equal(modelo, 'groq:openai/gpt-oss-120b');
+  assert.match(r.texto, /```python[\s\S]*```/);
+  assert.match(r.texto, /python soma\.py/);
+  assert.deepEqual(r.ids, []);
+  assert.equal('criacoes' in r.fatos, false);
 });
