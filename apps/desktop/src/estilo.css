@@ -1079,7 +1079,11 @@ tr.md-destaque > td { background: rgba(var(--rgb-ciano-forte), 0.08); }
 }
 .fn-busca { width: 160px; }
 .fn input:focus, .fn select:focus { outline: none; border-color: var(--borda-forte); }
-.fn-tabela { display: flex; flex-direction: column; gap: 12px; }
+.fn-tabela { display: flex; flex-direction: column; gap: 12px; overflow-y: auto; overscroll-behavior: contain; padding-right: 6px; scrollbar-width: thin; scrollbar-color: rgba(var(--rgb-ciano), 0.35) transparent; }
+.fn-tabela::-webkit-scrollbar { width: 6px; }
+.fn-tabela::-webkit-scrollbar-thumb { background: rgba(var(--rgb-ciano), 0.35); border-radius: 999px; }
+.fn-tabela::-webkit-scrollbar-thumb:hover { background: rgba(var(--rgb-ciano), 0.6); }
+.fn-tabela::-webkit-scrollbar-track { background: transparent; }
 .fn-dia { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; color: var(--texto-2); font-size: 12px; }
 .fn-linha {
   display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center;

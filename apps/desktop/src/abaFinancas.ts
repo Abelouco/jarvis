@@ -379,6 +379,20 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
       return `<div class="fn-grupo"><div class="fn-dia"><span>${esc(rotuloExtrato(dia))}</span><strong class="fn-moeda ${liquido < 0 ? 'fn-desce' : 'fn-sobe'}">${moeda(liquido)}</strong></div>${linhas}</div>`;
     }).join('');
     aplicarLogos(box);
+    limitarExtrato(box);
+  }
+
+  /** Extrato com no máximo 5 lançamentos à vista; o resto rola dentro dele. */
+  function limitarExtrato(box: HTMLElement) {
+    box.style.maxHeight = '';
+    box.scrollTop = 0;
+    requestAnimationFrame(() => {
+      const linhas = box.querySelectorAll<HTMLElement>('.fn-linha');
+      if (linhas.length <= 5) return;
+      const quinta = linhas[4]!;
+      const altura = quinta.getBoundingClientRect().bottom - box.getBoundingClientRect().top + 4;
+      if (altura > 0) box.style.maxHeight = `${Math.ceil(altura)}px`;
+    });
   }
 
   function desenharPainel() {
@@ -470,7 +484,7 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
     desenharTabela();
   }
   let espera: ReturnType<typeof setTimeout> | undefined;
-  function recarregar() { if (espera) clearTimeout(espera); espera = setTimeout(() => { void carregar(); }, 300); }
+  function recarregar() { limitarExtrato($<HTMLElement>('.fn-tabela')); if (espera) clearTimeout(espera); espera = setTimeout(() => { void carregar(); }, 300); }
   async function carregar() {
     if (carregando) { denovo = true; return; }
     carregando = true;
