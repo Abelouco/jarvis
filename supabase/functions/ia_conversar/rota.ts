@@ -4,7 +4,7 @@
 // inteligente -> sem busca, com raciocínio: assuntos do próprio dono (planejar a semana dele,
 //                organizar a rotina dele) e pedidos de escrever/reescrever textos.
 // Conteúdo sensível nunca vai para a busca (isso é decidido no index.ts).
-import { normalizar } from './sensivel.ts';
+import { avaliarSensibilidade, normalizar } from './sensivel.ts';
 
 export type Rota = 'rapido' | 'inteligente' | 'pesquisa';
 
@@ -15,11 +15,11 @@ const PEDE_RACIOCINIO =
 const PEDE_BUSCA = /\b(pesquis\w*|procur\w* (na|no) (internet|web|google)|busc\w* (na|no) (internet|web|google)|na internet|fontes?|confira|verifique)\b/;
 
 // Fatos do mundo que mudam ou que o modelo costuma inventar (mesmo se a frase tiver "meu/minha").
-const FATO_DO_MUNDO =
+export const FATO_DO_MUNDO =
   /\b(jogo|game|no jogo|dlc|mod\b|patch|update|atualizacao|versao|lancament\w*|lanca\w*|preco\w*|quanto custa|onde comprar|noticia\w*|ontem|esta semana|atualmente|ultim[oa]s?|recente\w*|20[2-3]\d|quem (e|foi|ganhou|venceu|criou|fundou|inventou) (?!voce\b|eu\b|vc\b)\S|quando (e|foi|sera|vai|sai|saiu|comeca)|onde fica|horario de|placar|resultado d\w*|cotacao|clima em|previsao do tempo|requisitos|especificac\w*|ficha tecnica|receita de|como (fazer|conseguir|craftar|criar|desbloquear|obter|achar|encontrar|pegar|construir|evoluir|upar|derrotar|chegar)\b[^?]*\b(no|na|em|do|da|dos|das)\b)/;
 
 // Nome próprio de duas ou mais palavras no meio da frase (ex.: "Medieval Dynasty").
-const NOME_PROPRIO = /\s(?:[A-ZÁÉÍÓÚÂÊÔÃÕÇ][\p{L}\d'’-]+\s+){1,4}[A-ZÁÉÍÓÚÂÊÔÃÕÇ\d][\p{L}\d'’-]*/u;
+export const NOME_PROPRIO = /\s(?:[A-ZÁÉÍÓÚÂÊÔÃÕÇ][\p{L}\d'’-]+\s+){1,4}[A-ZÁÉÍÓÚÂÊÔÃÕÇ\d][\p{L}\d'’-]*/u;
 
 // Não precisa de busca:
 const TRIVIAL = /^(oi+|ola|opa|e ai|eai|hey|bom dia|boa tarde|boa noite|obrigad\w*|valeu|vlw|ok|okay|beleza|blz|show|perfeito|otimo|legal|tudo bem|td bem|tchau|ate mais|ate logo|sim|nao|isso|entendi|certo)\b/;
@@ -33,6 +33,33 @@ const AGORA = /\b(que horas|que dia e hoje|data de hoje|que dia da semana)\b/;
 const SOBRE_O_DONO = /\b(meu nome|eu sou|eu (trabalho|estudo|moro|gosto|prefiro|tenho|quero|preciso|vou)|me (lembre|lembra)|lembr\w*|esquec\w*|minha (semana|rotina|agenda|vida|casa|familia|tarefa|lista|meta|dieta)|meu (dia|mes|plano|objetivo|treino|projeto))\b/;
 const CRIATIVO = /\b(escrev\w*|redij\w*|redig\w*|reescrev\w*|cri[ea] (um|uma) (texto|mensagem|poema|historia|post|legenda|email|e-mail|carta|roteiro|discurso)|traduz\w*|melhor[ea] (este|esse|o) texto|corrij\w*|revis\w* (este|esse|o) texto)\b/;
 
+export function ehFatoOuNomeProprio(texto: string): boolean {
+  return FATO_DO_MUNDO.test(normalizar(texto))
+    || NOME_PROPRIO.test(` ${texto.trim()}`.replace(/^\s*\S+/, ' '));
+}
+
+export function ehSobreAppOuEnsino(texto: string): boolean {
+  const t = normalizar(texto).trim();
+  return SOBRE_JARVIS.test(t) || SOBRE_O_NUCLEO.test(t) || PRONUNCIA.test(t) || (CORRECAO.test(t) && !t.includes('?'));
+}
+
+export interface MensagemSensivel {
+  role: string;
+  content: string;
+  sensitive?: boolean | null;
+}
+
+/**
+ * Sensibilidade da conversa: olha só o que o dono escreveu (`role === 'user'`) e a coluna
+ * `sensitive` já gravada no banco (inclusive em respostas do assistente de e-mail/finanças/PC).
+ * Texto comum do assistente nunca marca a conversa como sensível.
+ */
+export function conversaEhSensivel(atual: string | boolean, historico: readonly MensagemSensivel[]): boolean {
+  const atualSensivel = typeof atual === 'boolean' ? atual : avaliarSensibilidade(atual).sensivel;
+  if (atualSensivel) return true;
+  return historico.some((m) => !!m.sensitive || (m.role === 'user' && avaliarSensibilidade(m.content).sensivel));
+}
+
 export function precisaPesquisar(texto: string): boolean {
   return escolherRota(texto) === 'pesquisa';
 }
@@ -45,7 +72,7 @@ export function escolherRota(texto: string): Rota {
   if ((TRIVIAL.test(t) && palavras <= 6) || SOBRE_JARVIS.test(t) || SOBRE_O_NUCLEO.test(t) || AGORA.test(t)) return 'rapido';
   // Ensinar pronúncia (pergunta ou não) e correções afirmativas: resposta direta, sem busca.
   if (PRONUNCIA.test(t) || (CORRECAO.test(t) && !t.includes('?'))) return 'rapido';
-  if (FATO_DO_MUNDO.test(t) || NOME_PROPRIO.test(` ${texto.trim()}`.replace(/^\s*\S+/, ' '))) return 'pesquisa';
+  if (ehFatoOuNomeProprio(texto)) return 'pesquisa';
   if (CRIATIVO.test(t) || SOBRE_O_DONO.test(t)) {
     return PEDE_RACIOCINIO.test(t) || t.length > 300 ? 'inteligente' : 'rapido';
   }

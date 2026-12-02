@@ -1116,3 +1116,191 @@ test('conversas: acha pela palavra do título, "a última" é a mais recente, se
   assert.equal(acharConversa(lista, 'a última')?.id, '1');
   assert.equal(acharConversa(lista, 'receita de bolo'), null);
 });
+
+// ---------- pesquisa profunda (v0.2.23) ----------
+import { conversaEhSensivel, ehFatoOuNomeProprio, ehSobreAppOuEnsino } from './rota.ts';
+import {
+  buscar, fontesDe, LIMITE_TRECHO, nomePrincipalDaPergunta, planejar, recortarEmVolta, trechosFracos,
+  type Trecho,
+} from './busca.ts';
+
+test('conversaEhSensivel: assistente falando lucro/saldo do jogo não marca; dono ou sensitive:true marca', () => {
+  const assistenteJogo = [
+    { role: 'user', content: 'Qual a melhor forma de ganhar dinheiro no Medieval Dynasty?', sensitive: false },
+    { role: 'assistant', content: 'Você consegue bom lucro vendendo roupas e aumentando seu saldo no jogo.', sensitive: false },
+  ];
+  assert.equal(conversaEhSensivel('Qual a localização exata do NPC Dyter?', assistenteJogo), false);
+
+  // Dono escrevendo algo sensível (na atual ou no histórico) marca.
+  assert.equal(conversaEhSensivel('Qual o meu saldo bancário?', []), true);
+  assert.equal(
+    conversaEhSensivel('E quanto sobra?', [{ role: 'user', content: 'meu saldo é 500', sensitive: false }]),
+    true,
+  );
+
+  // Mensagem do assistente com sensitive: true gravado no banco marca.
+  assert.equal(
+    conversaEhSensivel('Pode resumir?', [{ role: 'assistant', content: 'Resumo do e-mail de hoje.', sensitive: true }]),
+    true,
+  );
+});
+
+test('rota: pergunta factual do NPC Dyter vai para pesquisa e pergunta trivial com fato vira pesquisa', () => {
+  assert.equal(escolherRota('Qual a localização exata do NPC Dyter?'), 'pesquisa');
+  assert.equal(ehFatoOuNomeProprio('Oi, onde fica o NPC Dyter?'), true);
+  assert.equal(ehSobreAppOuEnsino('Oi, onde fica o NPC Dyter?'), false);
+  assert.equal(ehSobreAppOuEnsino('Qual é a sua versão atual?'), true);
+});
+
+test('trechosFracos e recortarEmVolta: detecta ausência de Dyter e recorta em volta do nome', () => {
+  const p = 'Qual a localização exata do NPC Dyter?';
+  assert.equal(nomePrincipalDaPergunta(p), 'dyter');
+  assert.equal(nomePrincipalDaPergunta('Onde fica o NPC Dyter no Medieval Dynasty?'), 'dyter');
+  assert.equal(trechosFracos(p, []), true);
+  assert.equal(
+    trechosFracos(p, [{ titulo: 'Medieval Dynasty Guide', url: 'https://a.com', conteudo: 'Neste guia de Medieval Dynasty explicamos os NPCs iniciais.' }]),
+    true,
+  );
+  assert.equal(
+    trechosFracos(p, [{ titulo: 'Villagers', url: 'https://a.com', conteudo: 'O aldeão Dyter aparece perto da estrada ao sul.' }]),
+    false,
+  );
+
+  const prefixo = 'A'.repeat(1800);
+  const meio = ' Dyter fica na taverna de Ostoya ao entardecer. ';
+  const sufixo = 'Z'.repeat(1800);
+  const cortado = recortarEmVolta(prefixo + meio + sufixo, 'dyter', LIMITE_TRECHO);
+  assert.equal(cortado.length, LIMITE_TRECHO);
+  assert.ok(cortado.includes('Dyter fica na taverna de Ostoya'));
+});
+
+test('planejar: recebe histórico com Medieval Dynasty, inclui o nome e envia dominios', async () => {
+  let promptSistema = '';
+  let promptUsuario = '';
+  const fakeConversar = async (_prov: string, msgs: { role: string; content: string }[]) => {
+    promptSistema = msgs[0]!.content;
+    promptUsuario = msgs[1]!.content;
+    return {
+      ok: true as const,
+      texto: JSON.stringify({
+        reusar: null,
+        pt: 'Dyter Medieval Dynasty onde fica',
+        en: '"Dyter" Medieval Dynasty location',
+        dominios: ['steamcommunity.com', 'fandom.com', 'reddit.com', 'gamerant.com', 'thegamer.com', 'extra.com'],
+      }),
+      modelo: 'mock',
+      tokens: 40,
+    };
+  };
+  const historico = [
+    { role: 'user', content: 'Qual a melhor forma de ganhar dinheiro no Medieval Dynasty?' },
+    { role: 'assistant', content: 'Vendendo itens de couro.' },
+    { role: 'user', content: 'Qual a localização exata do NPC Dyter?' },
+  ];
+  const plano = await planejar(historico, [], fakeConversar as never);
+  assert.ok(promptUsuario.includes('Medieval Dynasty'));
+  assert.ok(promptSistema.includes('assunto anterior'));
+  assert.ok(plano.consultas.every((c) => c.includes('Medieval Dynasty')));
+  assert.equal(plano.dominios?.length, 5);
+});
+
+test('buscar: teto de 8 créditos nas rodadas, include_domains em só uma busca e Tavily Extract funciona', async () => {
+  const historico = [
+    { role: 'user', content: 'No jogo Medieval Dynasty, qual a melhor forma de ganhar dinheiro?' },
+    { role: 'assistant', content: 'Craftando e vendendo itens.' },
+    { role: 'user', content: 'Qual a localização exata do NPC Dyter?' },
+  ];
+
+  // Caso 1: 1ª e 2ª rodadas com trechos fracos sem URL promissora -> teto máximo 8 créditos.
+  let chamadasConversar = 0;
+  const mockConversarSemPromissora = async () => {
+    chamadasConversar += 1;
+    if (chamadasConversar === 1) {
+      return {
+        ok: true as const,
+        texto: JSON.stringify({
+          reusar: null,
+          pt: 'Dyter Medieval Dynasty onde fica',
+          en: '"Dyter" Medieval Dynasty location',
+          dominios: ['steamcommunity.com', 'fandom.com'],
+        }),
+        modelo: 'mock',
+        tokens: 10,
+      };
+    }
+    return {
+      ok: true as const,
+      texto: JSON.stringify({ consultas: ['"Dyter" Medieval Dynasty NPC wiki', 'Dyter quest Medieval Dynasty'] }),
+      modelo: 'mock',
+      tokens: 10,
+    };
+  };
+
+  const corposSearch: Record<string, unknown>[] = [];
+  let chamadasFetch1 = 0;
+  const mockFetchTeto: typeof fetch = async (url, init) => {
+    chamadasFetch1 += 1;
+    const corpo = JSON.parse(String(init?.body ?? '{}'));
+    if (String(url).endsWith('/search')) corposSearch.push(corpo);
+    return new Response(JSON.stringify({
+      results: [
+        { title: 'Medieval Dynasty Tips', url: `https://site${chamadasFetch1}.com/post`, content: 'Guia geral sobre o jogo sem citar o alvo.' },
+      ],
+    }), { status: 200 });
+  };
+
+  const r1 = await buscar(historico, [], undefined, {
+    imagens: false,
+    conversar: mockConversarSemPromissora as never,
+    fetch: mockFetchTeto,
+    tavilyKey: 'fake-key',
+  });
+  assert.ok(r1.creditos <= 8, `creditos=${r1.creditos}`);
+  assert.equal(r1.creditos, 8);
+  assert.equal(r1.fracos, true);
+  // Uma das buscas da 1ª rodada recebe include_domains e a outra fica aberta.
+  assert.equal('include_domains' in corposSearch[0]!, false);
+  assert.deepEqual(corposSearch[1]!.include_domains, ['steamcommunity.com', 'fandom.com']);
+  // Fontes incluem resultados da 2ª rodada.
+  assert.ok(fontesDe(r1.trechos).length >= 2);
+
+  // Caso 2: título promissor aciona Tavily Extract e ainda respeita teto <= 8 créditos.
+  chamadasConversar = 0;
+  let extraiu = false;
+  let seq = 0;
+  const mockFetchExtract: typeof fetch = async (url, init) => {
+    seq += 1;
+    if (String(url).endsWith('/extract')) {
+      extraiu = true;
+      const corpo = JSON.parse(String(init?.body ?? '{}'));
+      assert.equal(corpo.extract_depth, 'basic');
+      assert.ok(corpo.urls.length <= 2);
+      return new Response(JSON.stringify({
+        results: [{
+          url: corpo.urls[0],
+          raw_content: 'Intro '.repeat(200) + 'Dyter está na vila de Piastovia.' + ' Fim'.repeat(200),
+        }],
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({
+      results: [{
+        title: seq === 1 ? 'Dyter - Medieval Dynasty Wiki' : 'Forum Geral',
+        url: `https://wiki.example.com/p${seq}`,
+        content: 'Conteúdo introdutório sem o nome do personagem.',
+      }],
+    }), { status: 200 });
+  };
+
+  const r2 = await buscar(historico, [], undefined, {
+    imagens: false,
+    conversar: mockConversarSemPromissora as never,
+    fetch: mockFetchExtract,
+    tavilyKey: 'fake-key',
+  });
+  assert.equal(extraiu, true);
+  assert.ok(r2.creditos <= 8, `creditos=${r2.creditos}`);
+  assert.equal(r2.creditos, 7);
+  assert.equal(r2.fracos, false);
+  assert.ok(r2.trechos[0]!.conteudo.includes('Dyter está na vila de Piastovia'));
+  assert.ok(fontesDe(r2.trechos).some((f) => f.url === 'https://wiki.example.com/p1'));
+});
