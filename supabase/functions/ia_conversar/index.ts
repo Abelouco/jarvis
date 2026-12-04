@@ -72,7 +72,7 @@ function promptSistema(rota: Rota, pesquisando = false, nosDeMemoria = 0, app = 
         '',
         'PESQUISA: a resposta deve vir dos resultados da pesquisa na web (no fim deste texto ou da sua busca).',
         '- Responda SOMENTE com o que os resultados confirmam. Não complete lacunas com conhecimento próprio nem suposições.',
-        '- Confirme cada informação importante em pelo menos 2 fontes independentes; cite os números das fontes entre colchetes no fim da frase, ex.: [1][3]. Se só uma fonte disser, escreva "segundo uma fonte [n]". Se as fontes divergirem, mostre a divergência.',
+        '- Cite o número da passagem entre colchetes no fim de cada fato, ex.: [1][3]. Se as fontes divergirem ou uma estiver desatualizada, diga qual vale e por quê numa "Observação".',
         '- Lugar, nome, número ou passo que não estiver nos trechos: não escreva. Se os trechos não respondem, diga "Não achei nas fontes" e cite o que achou de mais próximo.',
         '- Se os resultados não responderem a pergunta, diga claramente que não encontrou nas fontes, em vez de chutar, e sugira como o dono pode verificar.',
         '- Se os trechos tiverem a resposta, mesmo em inglês, use-a e traduza. Só diga que não encontrou quando nenhum trecho tiver a informação.',
@@ -105,7 +105,7 @@ function promptSistema(rota: Rota, pesquisando = false, nosDeMemoria = 0, app = 
     '- Contas: mostre a conta em uma linha e o resultado em negrito.',
     '- Alerta importante: linha começando com "> ".',
     '',
-    'Como co-piloto: vá direto ao que resolve. Em decisões, termine com "**Recomendação:**" e o porquê em uma frase.',
+    'Como co-piloto: vá direto ao que resolve. Só quando o dono pedir uma decisão, termine com "**Recomendação:**" e o porquê em uma frase (na pesquisa, só se as fontes apoiarem).',
     'Quando houver o que fazer, termine com "**Próximos passos:**" em lista numerada curta. Pergunte só o indispensável.',
     'Se não souber algo, diga. Nunca invente fatos sobre o dono nem detalhes do mundo (jogos, produtos, versões, regras, números): sem certeza, diga que não tem certeza.',
     'Você tem memória de longo prazo: o app guarda sozinho fatos e preferências do dono depois de cada conversa, e o que você já sabe aparece abaixo. Se o dono pedir para lembrar ou esquecer algo, confirme em uma frase que vai fazer isso.',
@@ -126,25 +126,6 @@ function promptSistema(rota: Rota, pesquisando = false, nosDeMemoria = 0, app = 
   ].join('\n');
 }
 
-/**
- * Mostra embaixo só as fontes citadas na resposta ([n]) e renumera as citações para baterem
- * com essa lista (1, 2, 3...). Se a resposta não citou nenhuma, mostra todas.
- */
-function fontesCitadas(original: string, todas: Fonte[]): { texto: string; fontes: Fonte[] } {
-  // Alguns modelos escrevem 【7】 ou ［7］ em vez de [7].
-  const texto = original.replace(/[【［]\s*(\d{1,2})\s*[】］]/g, '[$1]');
-  const citadas = new Set([...texto.matchAll(/\[(\d{1,2})\]/g)].map((m) => Number(m[1]) - 1));
-  const validas = [...citadas].filter((i) => i >= 0 && i < todas.length).sort((a, b) => a - b);
-  if (!validas.length) return { texto, fontes: todas };
-  const novo = new Map(validas.map((i, k) => [i, k + 1]));
-  return {
-    texto: texto.replace(/\[(\d{1,2})\]/g, (_m, n) => {
-      const k = novo.get(Number(n) - 1);
-      return k ? `[${k}]` : '';
-    }),
-    fontes: validas.map((i) => todas[i]!),
-  };
-}
 
 const hojeSP = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
 
