@@ -16,7 +16,7 @@ import { aprender, blocoMemoria, lembrar } from './memoria.ts';
 import { buscar, buscarSoImagens, lerResultados, PEDE_IMAGEM, temBusca, type Imagem, type PesquisaAnterior, type Trecho } from './busca.ts';
 import { Orcamento } from './pesquisa/orcamento.ts';
 import { redigir } from './pesquisa/redigir.ts';
-import { MAX_CHARS_GROQ } from './pesquisa/llm.ts';
+import { degrausLivres, marcarEsgotado } from './pesquisa/llm.ts';
 import type { Escritor } from './pesquisa/escrever.ts';
 import { consultasImagemExtras, filtrarImagens as filtrarImagensCoerentes } from './imagens.ts';
 import { pronunciasEnsinadas, resumoFalado } from './fala.ts';
@@ -66,8 +66,8 @@ function promptSistema(rota: Rota, pesquisando = false, nosDeMemoria = 0, app = 
     rota === 'inteligente'
       ? 'Este pedido pede raciocínio: aprofunde o necessário, com estrutura clara.'
       : rota === 'pesquisa'
-        ? 'Este pedido é sobre fatos do mundo: seja preciso e completo, sem enrolação.'
-        : 'Respostas curtas por padrão (1 a 4 frases); só se estenda quando pedirem detalhe.',
+        ? 'Este pedido é sobre fatos do mundo: seja preciso e direto, sem enrolação.'
+        : 'Só se estenda quando pedirem detalhe.',
     ...(pesquisando ? [] : [
       '- Padrão: curto e direto. A 1ª frase responde. Até ~80 palavras, salvo se o dono pedir detalhe ou se for código.',
       '- Sem introdução repetindo a pergunta e sem conclusão "Em resumo"/"Portanto".',
@@ -459,25 +459,23 @@ Deno.serve(async (req) => {
     if (reusada) console.log('ia_conversar: pesquisa reaproveitada', reusada);
     if (trechos.length) {
       const escrita = (async () => {
-        // Quem escreve: Gemini Flash primeiro (as passagens passam do teto de 8.000 tokens/min do Groq grátis);
-        // o Groq fica de reserva, com as passagens cortadas. Mensagens sensíveis antigas nunca vão junto.
+        // Quem escreve: a CASCATA de modelos grátis (pesquisa/llm.ts), do que tem mais cota ao gpt-oss cortado.
+        // Mensagens sensíveis antigas nunca vão junto.
         const escritor: Escritor = async (bloco) => {
-          for (const provedor of ['gemini', 'groq'] as NomeProvedor[]) {
-            if (!temChave(provedor) || bloqueadoAte.get(provedor)) continue;
-            const r = await conversar(provedor, [
-              { role: 'system', content: `${await sistemaPara(provedor, true)}\n\n${provedor === 'groq' ? bloco.slice(0, MAX_CHARS_GROQ) : bloco}` },
-              ...semSensiveis,
-            ], { temperatura: 0.2, maxTokens: 2200, timeoutMs: provedor === 'gemini' ? 50_000 : undefined });
+          for (const d of degrausLivres()) {
+            if (!temChave(d.provedor)) continue;
+            const sistema = `${await sistemaPara(d.provedor, true)}
+
+${bloco}`.slice(0, d.maxChars);
+            const r = await conversar(d.provedor, [{ role: 'system', content: sistema }, ...semSensiveis],
+              { temperatura: 0.2, maxTokens: 2200, modelo: d.modelo, timeoutMs: d.timeoutMs });
             if (r.ok) {
-              await registrarUso(sb, userId, provedor, r.tokens);
-              return { provedor, texto: r.texto, modelo: r.modelo };
+              await registrarUso(sb, userId, d.provedor, r.tokens);
+              return { provedor: d.provedor, texto: r.texto, modelo: r.modelo };
             }
             erros.push(r.erro);
-            console.warn('ia_conversar: síntese da pesquisa falhou', { provedor, erro: r.erro });
-            if (r.limite) {
-              await bloquear(sb, userId, provedor, r.esperarSeg);
-              bloqueadoAte.set(provedor, new Date(Date.now() + r.esperarSeg * 1000).toISOString());
-            }
+            console.warn('ia_conversar: síntese da pesquisa falhou', { modelo: d.modelo ?? d.provedor, erro: r.erro });
+            if (r.limite) marcarEsgotado(d, r.esperarSeg);
           }
           return null;
         };

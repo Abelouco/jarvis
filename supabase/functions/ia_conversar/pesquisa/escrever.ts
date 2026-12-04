@@ -59,7 +59,7 @@ export function blocoEscrita(
     '- Sem título, sem introdução ("Para fazer X no jogo Y…" repetindo a pergunta), sem conclusão ("Portanto…", "Em resumo…").',
     '- "Observação" só se as fontes divergirem sobre o ponto principal, em 1 frase.',
     '- "Não achei nas fontes" só se o ponto PRINCIPAL ficou sem resposta, 1 vez, no fim, em 1 frase. Detalhe secundário sem fonte: apenas omita.',
-    '- Subpergunta sem resposta nas passagens: escreva "Não achei nas fontes: …" com o que faltou. NUNCA complete de memória, nem com "provavelmente" ou "geralmente".',
+    '- NUNCA complete de memória, nem com "provavelmente" ou "geralmente": o que não está nas passagens fica de fora.',
     '- Nomes de itens, menus e valores exatamente como aparecem nas passagens (o nome em inglês entre parênteses quando o jogo for em inglês).',
     '- Não escreva a seção "Recomendação" nem "Próximos passos" genéricos; só se isso estiver nas passagens.',
     '- Não escreva lista de links nem seção de fontes: o app mostra as fontes embaixo.',

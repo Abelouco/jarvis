@@ -145,7 +145,7 @@ export async function conversar(nome: NomeProvedor, mensagens: MensagemIA[], op:
     r = await chamar(modelo);
     if (r.status === 404 || r.status === 400) {
       const corpo = await r.clone().text();
-      if (/model_not_found|decommissioned|does not exist|not found for API version|is not supported/i.test(corpo)) {
+      if (/model_not_found|decommissioned|does not exist|not found for API version|is not supported|no longer available/i.test(corpo)) {
         modelo = await escolherModelo(p, chave, true);
         r = await chamar(modelo);
       }

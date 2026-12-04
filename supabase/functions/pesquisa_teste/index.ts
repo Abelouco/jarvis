@@ -4,7 +4,7 @@
 import { buscar } from '../ia_conversar/busca.ts';
 import { normalizar } from '../ia_conversar/sensivel.ts';
 import { redigir } from '../ia_conversar/pesquisa/redigir.ts';
-import { conversarGrande, MAX_CHARS_GROQ } from '../ia_conversar/pesquisa/llm.ts';
+import { conversarGrande } from '../ia_conversar/pesquisa/llm.ts';
 import { MAX_CHARS_PASSAGENS } from '../ia_conversar/pesquisa/orcamento.ts';
 import { conversar } from '../ia_conversar/provedores.ts';
 import perguntas from './perguntas.json' with { type: 'json' };
@@ -44,11 +44,8 @@ Deno.serve(async (req) => {
     trechos: r.trechos, entendimento: r.entendimento, pergunta, suficiencia: r.suficiencia, orc: r.orc,
     rodadas: r.rodadas, creditos: r.creditos,
     escritor: async (bloco) => {
-      for (const prov of ['gemini', 'groq'] as const) {
-        const c = await conversar(prov, [{ role: 'system', content: prov === 'groq' ? bloco.slice(0, MAX_CHARS_GROQ) : bloco }, ...historico], { temperatura: 0.2, maxTokens: 2200, timeoutMs: prov === 'gemini' ? 50_000 : undefined });
-        if (c.ok) return { provedor: prov, texto: c.texto, modelo: c.modelo };
-      }
-      return null;
+      const c = await conversarGrande(conversar, [{ role: 'system', content: bloco }, ...historico], { temperatura: 0.2, maxTokens: 2200 });
+      return c.ok ? { provedor: 'gemini', texto: c.texto, modelo: c.modelo } : null;
     },
   });
 
