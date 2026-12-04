@@ -1120,7 +1120,7 @@ test('conversas: acha pela palavra do título, "a última" é a mais recente, se
 // ---------- pesquisa profunda (v0.2.23) ----------
 import { conversaEhSensivel, ehFatoOuNomeProprio, ehSobreAppOuEnsino } from './rota.ts';
 import {
-  buscar, fontesDe, LIMITE_TRECHO, nomePrincipalDaPergunta, planejar, recortarEmVolta, trechosFracos,
+  buscar, LIMITE_TRECHO, nomePrincipalDaPergunta, recortarEmVolta, trechosFracos,
   type Trecho,
 } from './busca.ts';
 
@@ -1174,133 +1174,338 @@ test('trechosFracos e recortarEmVolta: detecta ausência de Dyter e recorta em v
   assert.ok(cortado.includes('Dyter fica na taverna de Ostoya'));
 });
 
-test('planejar: recebe histórico com Medieval Dynasty, inclui o nome e envia dominios', async () => {
-  let promptSistema = '';
-  let promptUsuario = '';
-  const fakeConversar = async (_prov: string, msgs: { role: string; content: string }[]) => {
-    promptSistema = msgs[0]!.content;
-    promptUsuario = msgs[1]!.content;
-    return {
-      ok: true as const,
-      texto: JSON.stringify({
-        reusar: null,
-        pt: 'Dyter Medieval Dynasty onde fica',
-        en: '"Dyter" Medieval Dynasty location',
-        dominios: ['steamcommunity.com', 'fandom.com', 'reddit.com', 'gamerant.com', 'thegamer.com', 'extra.com'],
-      }),
-      modelo: 'mock',
-      tokens: 40,
-    };
-  };
-  const historico = [
-    { role: 'user', content: 'Qual a melhor forma de ganhar dinheiro no Medieval Dynasty?' },
-    { role: 'assistant', content: 'Vendendo itens de couro.' },
-    { role: 'user', content: 'Qual a localização exata do NPC Dyter?' },
-  ];
-  const plano = await planejar(historico, [], fakeConversar as never);
-  assert.ok(promptUsuario.includes('Medieval Dynasty'));
-  assert.ok(promptSistema.includes('assunto anterior'));
-  assert.ok(plano.consultas.every((c) => c.includes('Medieval Dynasty')));
-  assert.equal(plano.dominios?.length, 5);
+// ---------- pesquisa v3: pipeline em 6 fases (v0.2.23) ----------
+import { wikitextParaTexto } from './pesquisa/coletar.ts';
+import { entender, entendimentoMinimo, lerEntendimento, type Entendimento } from './pesquisa/entender.ts';
+import { Orcamento, TETO_CREDITOS_TAVILY } from './pesquisa/orcamento.ts';
+import { escolherPassagens, partirEmPassagens, pontuar, ranquear, type PassagemPontuada } from './pesquisa/ranquear.ts';
+import { redigir } from './pesquisa/redigir.ts';
+import { lerSuficiencia } from './pesquisa/suficiencia.ts';
+import { citarFontes, dividirFrases, remontar, verificar } from './pesquisa/verificar.ts';
+import * as fachada from './busca.ts';
+
+const entCarne: Entendimento = {
+  pergunta_completa: 'Como fazer carne seca no Medieval Dynasty?',
+  assunto: 'Medieval Dynasty',
+  tipo: 'jogo',
+  subperguntas: ['como fazer carne seca'],
+  consultas: ['carne seca Medieval Dynasty', '"Medieval Dynasty" dried meat'],
+  recente: false,
+  reusar: null,
+};
+
+test('wikitextParaTexto: link com rótulo, modelo, referência e arquivo saem ou viram texto', () => {
+  assert.equal(wikitextParaTexto('[[Cabana de Caça|cabana]]'), 'cabana');
+  assert.equal(wikitextParaTexto('{{Infobox item\n|nome=Faca\n|preco={{moeda|50}}\n}}Texto depois.'), 'Texto depois.');
+  assert.equal(wikitextParaTexto('A carne<ref name="a">fonte qualquer</ref> seca.<ref name="b"/>'), 'A carne seca.');
+  assert.equal(wikitextParaTexto("'''Cabana''' de [[Caça]] [[File:foto.png|thumb|uma [[foto]] da cabana]]"), 'Cabana de Caça');
+  assert.equal(wikitextParaTexto('== Requisitos ==\n* 50 pontos\n* Tecla [http://x.com E]'), 'Requisitos\n- 50 pontos\n- Tecla E');
 });
 
-test('buscar: teto de 8 créditos nas rodadas, include_domains em só uma busca e Tavily Extract funciona', async () => {
-  const historico = [
-    { role: 'user', content: 'No jogo Medieval Dynasty, qual a melhor forma de ganhar dinheiro?' },
-    { role: 'assistant', content: 'Craftando e vendendo itens.' },
-    { role: 'user', content: 'Qual a localização exata do NPC Dyter?' },
-  ];
+test('partirEmPassagens: nenhuma passa de 950 caracteres e há sobreposição', () => {
+  const par = (i: number) => `Parágrafo ${i}: ${'a carne seca fica no varal da cabana de caça perto do rio. '.repeat(6)}`;
+  const texto = Array.from({ length: 14 }, (_, i) => par(i)).join('\n\n');
+  const lista = partirEmPassagens(texto, 'https://a.com', 'A');
+  assert.ok(lista.length >= 5, `passagens=${lista.length}`);
+  assert.ok(lista.every((p) => p.texto.length <= 950), 'passagem grande demais');
+  for (let i = 1; i < lista.length; i++) {
+    const comeco = lista[i]!.texto.slice(0, 30);
+    assert.ok(lista[i - 1]!.texto.includes(comeco), `sem sobreposição entre ${i - 1} e ${i}`);
+  }
+  // Texto sem parágrafo nenhum também respeita o limite.
+  const corrido = partirEmPassagens('palavra '.repeat(1000), 'https://b.com', 'B');
+  assert.ok(corrido.every((p) => p.texto.length <= 950));
+  assert.deepEqual(partirEmPassagens('   ', 'https://c.com', 'C'), []);
+});
 
-  // Caso 1: 1ª e 2ª rodadas com trechos fracos sem URL promissora -> teto máximo 8 créditos.
-  let chamadasConversar = 0;
-  const mockConversarSemPromissora = async () => {
-    chamadasConversar += 1;
-    if (chamadasConversar === 1) {
-      return {
-        ok: true as const,
-        texto: JSON.stringify({
-          reusar: null,
-          pt: 'Dyter Medieval Dynasty onde fica',
-          en: '"Dyter" Medieval Dynasty location',
-          dominios: ['steamcommunity.com', 'fandom.com'],
-        }),
-        modelo: 'mock',
-        tokens: 10,
-      };
+test('pontuar: a passagem com Medieval Dynasty e carne seca vence a de outro jogo', () => {
+  const certa = { url: 'https://medieval-dynasty.fandom.com/wiki/Meat', titulo: 'Carne', pos: 0,
+    texto: 'No Medieval Dynasty a carne seca é feita no varal de secagem, perto da cabana de caça.' };
+  const outroJogo = { url: 'https://valheim.fandom.com/wiki/Meat', titulo: 'Meat', pos: 0,
+    texto: 'No Valheim a carne seca é feita no rack de secagem, perto da fogueira.' };
+  assert.ok(pontuar(certa, entCarne) > pontuar(outroJogo, entCarne));
+  const ordem = ranquear([outroJogo, certa], entCarne);
+  assert.equal(ordem[0]!.url, certa.url);
+  // Sem citar o assunto nem no endereço: perde metade.
+  const solta = { url: 'https://blog.example.com/x', titulo: 'Dicas', pos: 0, texto: outroJogo.texto };
+  assert.ok(pontuar(solta, entCarne) < pontuar(certa, entCarne));
+});
+
+test('escolherPassagens: até 24.000 caracteres e no máximo 4 por endereço, sem repetir texto', () => {
+  const lista: PassagemPontuada[] = [];
+  for (let u = 0; u < 5; u++) {
+    for (let k = 0; k < 12; k++) {
+      lista.push({ url: `https://site${u}.com/p`, titulo: `Site ${u}`, pos: k, pontos: 100 - u - k / 100,
+        texto: `Passagem ${u}-${k} `.padEnd(800, 'x') });
     }
-    return {
-      ok: true as const,
-      texto: JSON.stringify({ consultas: ['"Dyter" Medieval Dynasty NPC wiki', 'Dyter quest Medieval Dynasty'] }),
-      modelo: 'mock',
-      tokens: 10,
-    };
+  }
+  lista.push({ ...lista[0]!, pontos: 99 }); // texto repetido
+  const escolhidas = escolherPassagens(lista);
+  const total = escolhidas.reduce((s, p) => s + p.texto.length, 0);
+  assert.ok(total <= 24_000, `total=${total}`);
+  const porUrl = new Map<string, number>();
+  for (const p of escolhidas) porUrl.set(p.url, (porUrl.get(p.url) ?? 0) + 1);
+  assert.ok([...porUrl.values()].every((n) => n <= 4));
+  assert.equal(new Set(escolhidas.map((p) => p.texto)).size, escolhidas.length);
+  assert.deepEqual(escolhidas.map((p) => p.n), escolhidas.map((_, i) => i + 1));
+  assert.equal(escolhidas.length, 20);
+});
+
+/** Respostas do Groq falso, pelo prompt de sistema de cada fase. */
+function groqFalso(opcoes: { sempreFalta?: boolean; tipo?: string; consultas?: string[] } = {}) {
+  const chamadas = { entender: 0, suficiencia: 0, outras: 0 };
+  let n = 0;
+  const fn = async (_prov: string, msgs: { role: string; content: string }[]) => {
+    const sistema = msgs[0]!.content;
+    if (/prepara a pesquisa/.test(sistema)) {
+      chamadas.entender += 1;
+      return { ok: true as const, modelo: 'mock', tokens: 1, texto: JSON.stringify({
+        pesquisar: true, pergunta_completa: 'Como funciona o Produto X?', assunto: 'Produto X', tipo: opcoes.tipo ?? 'produto',
+        subperguntas: ['como funciona o Produto X', 'quanto custa o Produto X'],
+        consultas: opcoes.consultas ?? ['Produto X como funciona', '"Produto X" price', 'Produto X manual', 'Produto X guia', 'Produto X review'],
+        recente: false, reusar: null,
+      }) };
+    }
+    if (/confere se as passagens/.test(sistema)) {
+      chamadas.suficiencia += 1;
+      n += 1;
+      return { ok: true as const, modelo: 'mock', tokens: 1, texto: JSON.stringify({
+        subperguntas: [{ respondida: !!opcoes.sempreFalta ? false : true, passagens: opcoes.sempreFalta ? [] : [1] },
+          { respondida: false, passagens: [] }],
+        novas_consultas: [`consulta nova ${n} a`, `consulta nova ${n} b`],
+      }) };
+    }
+    chamadas.outras += 1;
+    return { ok: false as const, limite: false, esperarSeg: 0, erro: 'não esperado' };
   };
+  return { fn, chamadas };
+}
 
-  const corposSearch: Record<string, unknown>[] = [];
-  let chamadasFetch1 = 0;
-  const mockFetchTeto: typeof fetch = async (url, init) => {
-    chamadasFetch1 += 1;
-    const corpo = JSON.parse(String(init?.body ?? '{}'));
-    if (String(url).endsWith('/search')) corposSearch.push(corpo);
-    return new Response(JSON.stringify({
-      results: [
-        { title: 'Medieval Dynasty Tips', url: `https://site${chamadasFetch1}.com/post`, content: 'Guia geral sobre o jogo sem citar o alvo.' },
-      ],
-    }), { status: 200 });
-  };
-
-  const r1 = await buscar(historico, [], undefined, {
-    imagens: false,
-    conversar: mockConversarSemPromissora as never,
-    fetch: mockFetchTeto,
-    tavilyKey: 'fake-key',
-  });
-  assert.ok(r1.creditos <= 8, `creditos=${r1.creditos}`);
-  assert.equal(r1.creditos, 8);
-  assert.equal(r1.fracos, true);
-  // Uma das buscas da 1ª rodada recebe include_domains e a outra fica aberta.
-  assert.equal('include_domains' in corposSearch[0]!, false);
-  assert.deepEqual(corposSearch[1]!.include_domains, ['steamcommunity.com', 'fandom.com']);
-  // Fontes incluem resultados da 2ª rodada.
-  assert.ok(fontesDe(r1.trechos).length >= 2);
-
-  // Caso 2: título promissor aciona Tavily Extract e ainda respeita teto <= 8 créditos.
-  chamadasConversar = 0;
-  let extraiu = false;
+test('buscar: nunca passa de 3 rodadas nem de 12 créditos do Tavily', async () => {
+  const groq = groqFalso({ sempreFalta: true });
   let seq = 0;
-  const mockFetchExtract: typeof fetch = async (url, init) => {
+  let consultasTavily = 0;
+  const mockFetch: typeof fetch = async (url, init) => {
+    assert.ok(String(url).includes('api.tavily.com'), `chamada inesperada: ${url}`);
+    consultasTavily += 1;
+    const corpo = JSON.parse(String(init?.body ?? '{}'));
+    assert.equal(corpo.search_depth, 'advanced');
+    assert.equal(corpo.include_raw_content, 'markdown');
     seq += 1;
-    if (String(url).endsWith('/extract')) {
-      extraiu = true;
-      const corpo = JSON.parse(String(init?.body ?? '{}'));
-      assert.equal(corpo.extract_depth, 'basic');
-      assert.ok(corpo.urls.length <= 2);
-      return new Response(JSON.stringify({
-        results: [{
-          url: corpo.urls[0],
-          raw_content: 'Intro '.repeat(200) + 'Dyter está na vila de Piastovia.' + ' Fim'.repeat(200),
-        }],
-      }), { status: 200 });
+    return new Response(JSON.stringify({ results: [
+      { title: `Produto X guia ${seq}`, url: `https://site${seq}.com/p`, content: 'curto', raw_content: `O Produto X funciona assim e custa caro. ${'texto sobre o Produto X e seu custo. '.repeat(30)}` },
+      { title: `Manual ${seq}`, url: `https://manual${seq}.com/p`, content: 'curto', raw_content: `Manual do Produto X número ${seq}. ${'como funciona o Produto X na prática. '.repeat(30)}` },
+    ] }), { status: 200 });
+  };
+  const r = await buscar([{ role: 'user', content: 'Como funciona o Produto X?' }], [], undefined, {
+    conversar: groq.fn as never, fetch: mockFetch, tavilyKey: 'k', imagens: false,
+  });
+  assert.equal(r.rodadas, 3);
+  assert.ok(r.creditos <= TETO_CREDITOS_TAVILY, `creditos=${r.creditos}`);
+  assert.equal(r.creditos, 12);
+  assert.equal(consultasTavily, 6);
+  assert.equal(groq.chamadas.suficiencia, 3);
+  assert.ok(r.trechos.length > 0 && r.entendimento?.assunto === 'Produto X');
+  assert.equal(r.suficiencia?.suficiente, false);
+  assert.ok(r.orc.creditos <= 12);
+});
+
+test('buscar: com a resposta já suficiente, para na 1ª rodada (e o Jina só lê quem veio sem a página)', async () => {
+  const fn = async (_p: string, msgs: { role: string; content: string }[]) => {
+    const sistema = msgs[0]!.content;
+    if (/prepara a pesquisa/.test(sistema)) {
+      return { ok: true as const, modelo: 'm', tokens: 1, texto: JSON.stringify({
+        pesquisar: true, pergunta_completa: 'Como funciona o Produto X?', assunto: 'Produto X', tipo: 'produto',
+        subperguntas: ['como funciona o Produto X'], consultas: ['Produto X como funciona', '"Produto X" manual', 'Produto X guia'],
+        recente: false, reusar: null }) };
     }
-    return new Response(JSON.stringify({
-      results: [{
-        title: seq === 1 ? 'Dyter - Medieval Dynasty Wiki' : 'Forum Geral',
-        url: `https://wiki.example.com/p${seq}`,
-        content: 'Conteúdo introdutório sem o nome do personagem.',
-      }],
-    }), { status: 200 });
+    return { ok: true as const, modelo: 'm', tokens: 1, texto: JSON.stringify({
+      subperguntas: [{ respondida: true, passagens: [1] }], novas_consultas: [] }) };
+  };
+  const jina: string[] = [];
+  const mockFetch: typeof fetch = async (url) => {
+    const u = String(url);
+    if (u.startsWith('https://r.jina.ai/')) {
+      jina.push(u);
+      return new Response(`Página inteira lida pelo Jina sobre o Produto X. ${'o Produto X funciona assim. '.repeat(20)}`, { status: 200 });
+    }
+    return new Response(JSON.stringify({ results: [
+      { title: 'Sem texto', url: 'https://curta.com/p', content: 'Produto X resumo curto.' },
+      { title: 'Com texto', url: 'https://cheia.com/p', content: 'x', raw_content: `Produto X funciona assim. ${'detalhe do Produto X. '.repeat(30)}` },
+    ] }), { status: 200 });
+  };
+  const r = await buscar([{ role: 'user', content: 'Como funciona o Produto X?' }], [], undefined, {
+    conversar: fn as never, fetch: mockFetch, tavilyKey: 'k',
+  });
+  assert.equal(r.rodadas, 1);
+  assert.equal(r.creditos, 6);
+  assert.deepEqual(jina, ['https://r.jina.ai/https://curta.com/p']);
+  assert.equal(r.suficiencia?.suficiente, true);
+  assert.ok(r.trechos.some((t) => t.conteudo.includes('Jina')));
+});
+
+test('entender: JSON inválido ou Groq fora do ar não quebra; usa a pergunta', async () => {
+  const ruim = async () => ({ ok: true as const, modelo: 'm', tokens: 1, texto: 'isto não é JSON' });
+  const fora = async () => ({ ok: false as const, limite: true, esperarSeg: 30, erro: 'limite' });
+  const historico = [{ role: 'user', content: 'Como fazer carne seca no jogo?' }];
+  for (const fn of [ruim, fora]) {
+    const e = await entender(historico, [], fn as never);
+    assert.equal(e.pergunta_completa, 'Como fazer carne seca no jogo?');
+    assert.deepEqual(e.consultas, ['Como fazer carne seca no jogo?']);
+    assert.deepEqual(e.subperguntas, ['Como fazer carne seca no jogo?']);
+  }
+  assert.deepEqual(entendimentoMinimo('x y').consultas, ['x y']);
+  // JSON válido: jogo ganha uma consulta em inglês com o nome; wiki suja é limpa.
+  const e = lerEntendimento({
+    pergunta_completa: 'Como fazer carne seca no Medieval Dynasty?', assunto: 'Medieval Dynasty', tipo: 'jogo',
+    subperguntas: ['onde se produz'], consultas: ['carne seca Medieval Dynasty', 'receita carne seca'], wiki: 'https://medieval-dynasty.fandom.com/',
+  }, 'p');
+  assert.equal(e?.wiki, 'medieval-dynasty');
+  assert.ok(e!.consultas.some((c) => /guide/.test(c) && c.includes('Medieval Dynasty')));
+  // Pergunta sobre o próprio app: nada de pesquisa.
+  assert.deepEqual(lerEntendimento({ pesquisar: false, consultas: [] }, 'o que são os nós do núcleo?')?.consultas, []);
+});
+
+test('verificar: a frase sem apoio é removida (mock do conversar)', async () => {
+  const texto = 'A cabana de caça custa 50 pontos de Sobrevivência [1].\nO processo é automático e dura 24 horas [1].\n- Interaja com a tecla E [2].';
+  const passagens = [
+    { url: 'https://a.com', titulo: 'A', texto: 'A cabana de caça I custa 50 pontos de Sobrevivência.', pos: 0, n: 1 },
+    { url: 'https://b.com', titulo: 'B', texto: 'Interaja com E.', pos: 0, n: 2 },
+  ];
+  let prompt = '';
+  const fn = async (_p: string, msgs: { role: string; content: string }[]) => {
+    prompt = msgs[1]!.content;
+    return { ok: true as const, modelo: 'm', tokens: 1, texto: JSON.stringify({ frases: [
+      { i: 1, apoiada: true }, { i: 2, apoiada: false }, { i: 3, apoiada: true }] }) };
+  };
+  const v = await verificar(texto, passagens, fn as never);
+  assert.equal(v.conferida, true);
+  assert.equal(v.total, 3);
+  assert.equal(v.removidas, 1);
+  assert.ok(!v.texto.includes('24 horas'));
+  assert.ok(v.texto.includes('50 pontos') && v.texto.includes('- Interaja com a tecla E'));
+  assert.ok(prompt.includes('PASSAGENS') && prompt.includes('1. A cabana'));
+  // Conferência que falha: o texto fica como estava, sem selo.
+  const falha = await verificar(texto, passagens, (async () => ({ ok: false, limite: false, esperarSeg: 0, erro: 'x' })) as never);
+  assert.equal(falha.conferida, false);
+  assert.equal(falha.texto, texto);
+  // Divisão e remontagem sem remover nada devolvem o texto.
+  const { unidades } = dividirFrases(texto);
+  assert.equal(remontar(unidades, new Set()), texto);
+});
+
+test('redigir: mais de 30% das frases sem apoio reescreve uma vez; até 30% só remove', async () => {
+  const trechos = [{ titulo: 'Wiki', url: 'https://wiki.example.com/a', conteudo: 'A Cabana de Caça I custa 50 pontos de Sobrevivência.' }];
+  const suf = { itens: [], faltando: [], novas_consultas: [], suficiente: true, conferida: true };
+  const verificador = async (_p: string, msgs: { role: string; content: string }[]) => {
+    const frases = [...msgs[1]!.content.split('FRASES:\n')[1]!.matchAll(/^(\d+)\. (.*)$/gm)];
+    return { ok: true as const, modelo: 'm', tokens: 1, texto: JSON.stringify({
+      frases: frases.map((m) => ({ i: Number(m[1]), frase: m[2], apoiada: !/ouro infinito|24 horas/.test(m[2]!) })) }) };
   };
 
-  const r2 = await buscar(historico, [], undefined, {
-    imagens: false,
-    conversar: mockConversarSemPromissora as never,
-    fetch: mockFetchExtract,
-    tavilyKey: 'fake-key',
-  });
-  assert.equal(extraiu, true);
-  assert.ok(r2.creditos <= 8, `creditos=${r2.creditos}`);
-  assert.equal(r2.creditos, 7);
-  assert.equal(r2.fracos, false);
-  assert.ok(r2.trechos[0]!.conteudo.includes('Dyter está na vila de Piastovia'));
-  assert.ok(fontesDe(r2.trechos).some((f) => f.url === 'https://wiki.example.com/p1'));
+  let chamadas = 0;
+  const avisos: string[] = [];
+  const escritor = async (bloco: string) => {
+    chamadas += 1;
+    if (/ATENÇÃO/.test(bloco)) avisos.push(bloco);
+    return { provedor: 'groq' as const, modelo: 'm', texto: chamadas === 1
+      ? 'A cabana custa 50 pontos de Sobrevivência [1]. Ela produz ouro infinito sem parar [1].'
+      : 'A cabana custa 50 pontos de Sobrevivência [1].' };
+  };
+  const r1 = await redigir({ trechos, entendimento: null, pergunta: 'cabana?', suficiencia: suf, escritor, conversar: verificador as never });
+  assert.equal(chamadas, 2, 'reescreveu uma vez');
+  assert.ok(avisos[0]!.includes('ouro infinito'));
+  assert.ok(r1 && !r1.texto.includes('ouro') && r1.verificada && r1.podeGuardar);
+  assert.equal(r1!.fontes.length, 1);
+
+  chamadas = 0;
+  const escritor2 = async () => {
+    chamadas += 1;
+    return { provedor: 'groq' as const, modelo: 'm', texto: [
+      'A cabana custa 50 pontos de Sobrevivência [1].',
+      'A madeira vem da floresta ao lado da vila [1].', 'Ela fica perto do rio principal [1].',
+      'O processo leva 24 horas inteiras [1].', 'Interaja com a tecla indicada na tela [1].',
+    ].join(' ') };
+  };
+  const r2 = await redigir({ trechos, entendimento: null, pergunta: 'cabana?', suficiencia: suf, escritor: escritor2, conversar: verificador as never });
+  assert.equal(chamadas, 1, 'só removeu');
+  assert.ok(r2 && !r2.texto.includes('24 horas') && r2.texto.includes('50 pontos'));
+  assert.equal(r2!.removidas, 1);
+  // Sem conferir todas as subperguntas, não vai para a memória.
+  const r3 = await redigir({ trechos, entendimento: null, pergunta: 'cabana?', suficiencia: { ...suf, suficiente: false }, escritor: escritor2, conversar: verificador as never });
+  assert.equal(r3!.podeGuardar, false);
+  // Nenhum provedor escreveu.
+  assert.equal(await redigir({ trechos, entendimento: null, pergunta: 'x', suficiencia: null, escritor: async () => null }), null);
+});
+
+test('citarFontes: várias passagens da mesma página viram uma fonte, na ordem de uso', () => {
+  const ps = [
+    { url: 'https://a.com/x', titulo: 'A', texto: 't1', pos: 0, n: 1 },
+    { url: 'https://a.com/x', titulo: 'A', texto: 't2', pos: 1, n: 2 },
+    { url: 'https://b.com/y', titulo: 'B', texto: 't3', pos: 0, n: 3 },
+  ];
+  const r = citarFontes('Primeiro [3]. Segundo [1][2]. Terceiro [9].', ps);
+  assert.equal(r.texto, 'Primeiro [1]. Segundo [2]. Terceiro.');
+  assert.deepEqual(r.fontes.map((f) => f.url), ['https://b.com/y', 'https://a.com/x']);
+  // Sem citação nenhuma: mostra as fontes de todas as passagens.
+  assert.equal(citarFontes('Sem citar.', ps).fontes.length, 2);
+});
+
+test('lerSuficiencia: subpergunta sem passagem apontada não conta; consulta repetida é descartada', () => {
+  const ent = { ...entCarne, subperguntas: ['a', 'b'] };
+  const s = lerSuficiencia({
+    subperguntas: [{ respondida: true, passagens: [1, 99] }, { respondida: true, passagens: [] }],
+    novas_consultas: ['carne seca Medieval Dynasty', 'nova um', 'nova dois', 'nova três'],
+  }, ent, 3, ['carne seca medieval dynasty']);
+  assert.deepEqual(s?.itens.map((i) => i.respondida), [true, false]);
+  assert.deepEqual(s?.faltando, ['b']);
+  assert.deepEqual(s?.novas_consultas, ['nova um', 'nova dois']);
+  assert.equal(s?.suficiente, false);
+  assert.equal(lerSuficiencia('lixo', ent, 3), null);
+});
+
+test('orçamento: o tempo passa de 70 s e some a rodada extra; fontes grátis têm teto de 6 chamadas', () => {
+  let agora = 1_000;
+  const orc = new Orcamento(() => agora);
+  assert.equal(orc.passouDeExtras(), false);
+  agora += 70_000;
+  assert.equal(orc.passouDeExtras(), true);
+  assert.equal(orc.estourou(), false);
+  agora += 20_000;
+  assert.equal(orc.estourou(), true);
+  const chamadas = Array.from({ length: 8 }, () => orc.chamar('fandom'));
+  assert.equal(chamadas.filter(Boolean).length, 6);
+});
+
+test('buscar: conversa sensível não chama fetch nem o Groq', async () => {
+  let rede = 0;
+  let ia = 0;
+  const mockFetch: typeof fetch = async () => { rede += 1; return new Response('{}'); };
+  const mockIA = async () => { ia += 1; return { ok: false as const, limite: false, esperarSeg: 0, erro: 'não deveria' }; };
+  const sensivel = [{ role: 'user', content: 'Meu CPF é 123.456.789-09, como funciona o Produto X?' }];
+  for (const opcoes of [
+    { fetch: mockFetch, conversar: mockIA as never, tavilyKey: 'k' },
+    { fetch: mockFetch, conversar: mockIA as never, tavilyKey: 'k', sensivel: true },
+  ]) {
+    const hist = opcoes.sensivel ? [{ role: 'user', content: 'Como funciona o Produto X?' }] : sensivel;
+    const r = await buscar(hist, [], undefined, opcoes);
+    assert.deepEqual(r.trechos, []);
+    assert.equal(r.creditos, 0);
+  }
+  // A sensibilidade do histórico (fala do dono) também vale.
+  const r = await buscar(
+    [{ role: 'user', content: 'Meu saldo bancário é 500' }, { role: 'assistant', content: 'Ok.' }, { role: 'user', content: 'Como funciona o Produto X?' }],
+    [], undefined, { fetch: mockFetch, conversar: mockIA as never, tavilyKey: 'k' },
+  );
+  assert.deepEqual(r.trechos, []);
+  assert.equal(rede, 0);
+  assert.equal(ia, 0);
+});
+
+test('fachada da pesquisa: o que o index.ts importa continua exportado', () => {
+  for (const nome of ['buscar', 'blocoTrechos', 'fontesDe', 'buscarSoImagens', 'lerResultados', 'temBusca', 'filtrarImagens']) {
+    assert.equal(typeof (fachada as Record<string, unknown>)[nome], 'function', nome);
+  }
+  assert.ok(fachada.PEDE_IMAGEM instanceof RegExp);
+  assert.equal(typeof redigir, 'function');
 });

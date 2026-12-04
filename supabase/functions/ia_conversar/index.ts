@@ -13,7 +13,10 @@ import {
   conversar, pesquisarGemini, pesquisarGroq, temChave, type Fonte, type MensagemIA, type NomeProvedor,
 } from './provedores.ts';
 import { aprender, blocoMemoria, lembrar } from './memoria.ts';
-import { blocoTrechos, buscar, buscarSoImagens, fontesDe, lerResultados, PEDE_IMAGEM, temBusca, type Imagem, type PesquisaAnterior, type Trecho } from './busca.ts';
+import { buscar, buscarSoImagens, lerResultados, PEDE_IMAGEM, temBusca, type Imagem, type PesquisaAnterior, type Trecho } from './busca.ts';
+import { Orcamento } from './pesquisa/orcamento.ts';
+import { redigir } from './pesquisa/redigir.ts';
+import type { Escritor } from './pesquisa/escrever.ts';
 import { consultasImagemExtras, filtrarImagens as filtrarImagensCoerentes } from './imagens.ts';
 import { pronunciasEnsinadas, resumoFalado } from './fala.ts';
 import './lembretes.ts'; // registra as ferramentas de lembretes no planejador
@@ -420,7 +423,7 @@ Deno.serve(async (req) => {
       return lerResultados(data?.results);
     };
     const querImagens = PEDE_IMAGEM.test(normalizar(texto));
-    let { trechos, imagens, creditos, consultas, reusada, tempos, fracos } = await buscar(
+    let { trechos, imagens, creditos, consultas, reusada, tempos, fracos, entendimento, suficiencia, orc, rodadas } = await buscar(
       conversa, (anteriores ?? []) as PesquisaAnterior[], carregar, { imagens: querImagens },
     )
       .catch((e) => {
@@ -429,6 +432,7 @@ Deno.serve(async (req) => {
         return {
           trechos: [] as Trecho[], imagens: [] as Imagem[], creditos: 0, consultas: [] as string[], reusada: null,
           tempos: { plano: 0, busca: 0 }, fracos: true,
+          entendimento: null, suficiencia: null, rodadas: 0, orc: new Orcamento(),
         };
       });
     pedidoComPesquisa = true;
@@ -461,25 +465,32 @@ Deno.serve(async (req) => {
     if (reusada) console.log('ia_conversar: pesquisa reaproveitada', reusada);
     if (trechos.length) {
       const escrita = (async () => {
-        for (const provedor of ['groq', 'gemini'] as NomeProvedor[]) {
-          if (!temChave(provedor) || bloqueadoAte.get(provedor)) continue;
-          const r = await conversar(provedor, [
-            { role: 'system', content: `${await sistemaPara(provedor, true)}\n\n${blocoTrechos(trechos)}` },
-            ...conversa,
-          ], { temperatura: 0.2, maxTokens: 1800 });
-          if (r.ok) {
-            const { texto: comCitacoes, fontes } = fontesCitadas(r.texto, fontesDe(trechos));
-            await registrarUso(sb, userId, provedor, r.tokens);
-            return { provedor, texto: comCitacoes, modelo: r.modelo, fontes, comCitacoes };
+        // Quem escreve: Groq e, se o Groq bater o limite, Gemini (esta conversa nunca é sensível).
+        const escritor: Escritor = async (bloco) => {
+          for (const provedor of ['groq', 'gemini'] as NomeProvedor[]) {
+            if (!temChave(provedor) || bloqueadoAte.get(provedor)) continue;
+            const r = await conversar(provedor, [
+              { role: 'system', content: `${await sistemaPara(provedor, true)}\n\n${bloco}` },
+              ...conversa,
+            ], { temperatura: 0.2, maxTokens: 2200 });
+            if (r.ok) {
+              await registrarUso(sb, userId, provedor, r.tokens);
+              return { provedor, texto: r.texto, modelo: r.modelo };
+            }
+            erros.push(r.erro);
+            console.warn('ia_conversar: síntese da pesquisa falhou', { provedor, erro: r.erro });
+            if (r.limite) {
+              await bloquear(sb, userId, provedor, r.esperarSeg);
+              bloqueadoAte.set(provedor, new Date(Date.now() + r.esperarSeg * 1000).toISOString());
+            }
           }
-          erros.push(r.erro);
-          console.warn('ia_conversar: síntese da pesquisa falhou', { provedor, erro: r.erro });
-          if (r.limite) {
-            await bloquear(sb, userId, provedor, r.esperarSeg);
-            bloqueadoAte.set(provedor, new Date(Date.now() + r.esperarSeg * 1000).toISOString());
-          }
-        }
-        return null;
+          return null;
+        };
+        // Fases 5 e 6: escreve só com as passagens, confere frase a frase e monta as fontes.
+        const final = await redigir({
+          trechos, entendimento, pergunta: texto, suficiencia, escritor, orc, rodadas, creditos,
+        });
+        return final;
       })();
       const [escrito, imagensFinais] = await Promise.all([escrita, filtroPromessa]);
       if (escrito) {
@@ -492,9 +503,10 @@ Deno.serve(async (req) => {
           }
         }
         resposta = { provedor: escrito.provedor, texto: textoFinal, modelo: escrito.modelo, fontes: escrito.fontes, imagens: imagensFinais };
-        if (!reusada && !fracos && /\[\d{1,2}\]/.test(escrito.comCitacoes)) {
+        // Só vai para a memória a resposta que passou na verificação, com todas as subperguntas respondidas.
+        if (!reusada && !fracos && escrito.podeGuardar) {
           const { error } = await sb.from('web_searches').insert({
-            question: texto.slice(0, 1000), queries: consultas.join('\n'), results: { trechos, imagens: imagensFinais },
+            question: (entendimento?.pergunta_completa ?? texto).slice(0, 1000), queries: consultas.join('\n'), results: { trechos, imagens: imagensFinais },
           });
           if (error) console.warn('ia_conversar: não guardei a pesquisa', error.message);
         }
