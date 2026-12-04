@@ -1176,12 +1176,15 @@ test('trechosFracos e recortarEmVolta: detecta ausência de Dyter e recorta em v
 
 // ---------- pesquisa v3: pipeline em 6 fases (v0.2.23) ----------
 import { wikitextParaTexto } from './pesquisa/coletar.ts';
-import { entender, entendimentoMinimo, lerEntendimento, type Entendimento } from './pesquisa/entender.ts';
+import { entender, entendimentoMinimo, formatoPadrao, lerEntendimento, type Entendimento } from './pesquisa/entender.ts';
+import { MOLDES } from './pesquisa/moldes.ts';
+import { blocoEscrita } from './pesquisa/escrever.ts';
+import { editar } from './pesquisa/editor.ts';
 import { Orcamento, TETO_CREDITOS_TAVILY } from './pesquisa/orcamento.ts';
 import { escolherPassagens, partirEmPassagens, pontuar, ranquear, type PassagemPontuada } from './pesquisa/ranquear.ts';
 import { redigir } from './pesquisa/redigir.ts';
 import { lerSuficiencia } from './pesquisa/suficiencia.ts';
-import { citarFontes, dividirFrases, remontar, verificar } from './pesquisa/verificar.ts';
+import { citarFontes, dividirFrases, lerVeredito, remontar, verificar } from './pesquisa/verificar.ts';
 import * as fachada from './busca.ts';
 
 const entCarne: Entendimento = {
@@ -1192,6 +1195,8 @@ const entCarne: Entendimento = {
   consultas: ['carne seca Medieval Dynasty', '"Medieval Dynasty" dried meat'],
   recente: false,
   reusar: null,
+  formato: 'passos',
+  detalhe: false,
 };
 
 test('wikitextParaTexto: link com rótulo, modelo, referência e arquivo saem ou viram texto', () => {
@@ -1521,4 +1526,85 @@ test('caberNoGroq: corta a mensagem mais longa até caber', async () => {
   const r = caberNoGroq([{ role: 'system', content: 'a'.repeat(30_000) }, { role: 'user', content: 'pergunta' }], 16_000);
   assert.ok(r.reduce((s, m) => s + m.content.length, 0) <= 16_000);
   assert.equal(r[1]!.content, 'pergunta');
+});
+
+// ---------- respostas curtas (ficha docs/tarefas/respostas-curtas.md) ----------
+test('formatoPadrao: onde, como fazer, melhor, comparação, explicação e fato', () => {
+  assert.equal(formatoPadrao('Onde fica o Monte Roraima?'), 'local');
+  assert.equal(formatoPadrao('Qual a localização exata do NPC Dyter?'), 'local');
+  assert.equal(formatoPadrao('Como fazer carne seca no Medieval Dynasty?'), 'passos');
+  assert.equal(formatoPadrao('Qual a melhor forma de subir Extração?'), 'melhor');
+  assert.equal(formatoPadrao('Qual a diferença entre SSD e HD?'), 'comparacao');
+  assert.equal(formatoPadrao('Python ou Java?'), 'comparacao');
+  assert.equal(formatoPadrao('Como funciona a fotossíntese?'), 'explicacao');
+  assert.equal(formatoPadrao('Quem ganhou a Copa do Mundo de 2022?'), 'fato');
+});
+
+test('MOLDES: os 6 formatos, cada texto com limite de palavras', () => {
+  assert.deepEqual(Object.keys(MOLDES).sort(), ['comparacao', 'explicacao', 'fato', 'local', 'melhor', 'passos']);
+  for (const texto of Object.values(MOLDES)) assert.match(texto, /Até \d+ palavras/);
+});
+
+test('blocoEscrita: leva o molde do formato e os 3 exemplos antes das regras', () => {
+  const passagens = [{ url: 'https://a.com', titulo: 'A', texto: 'A cabana custa 50 pontos.', pos: 0, n: 1 }];
+  const bloco = blocoEscrita({ ...entCarne, formato: 'passos', detalhe: false }, passagens, null);
+  assert.ok(bloco.includes(`FORMATO desta resposta: ${MOLDES.passos}`));
+  assert.ok(bloco.includes('EXEMPLOS DE BOAS RESPOSTAS (copie o estilo, não o conteúdo):'));
+  assert.equal((bloco.match(/^P: /gm) ?? []).length, 3);
+  assert.ok(bloco.indexOf('EXEMPLOS DE BOAS') < bloco.indexOf('COMO ESCREVER'));
+  assert.ok(!bloco.includes('DETALHE PEDIDO'));
+  assert.ok(blocoEscrita({ ...entCarne, formato: 'fato', detalhe: true }, passagens, null).includes('DETALHE PEDIDO'));
+});
+
+test('lerVeredito: relevante false sai; a 1ª frase nunca sai por relevância; formato antigo continua', () => {
+  const conferiveis = [10, 20, 30];
+  const novo = lerVeredito({ frases: [
+    { i: 1, apoiada: true, relevante: false },
+    { i: 2, apoiada: true, relevante: false },
+    { i: 3, apoiada: false, relevante: true },
+  ] }, conferiveis);
+  assert.deepEqual([...novo!].sort((a, b) => a - b), [20, 30]);
+  assert.deepEqual([...lerVeredito({ frases: [{ i: 1, apoiada: true }, { i: 2, apoiada: false }] }, conferiveis)!], [20]);
+  assert.equal(lerVeredito(null, conferiveis), null);
+});
+
+function editorFalso(resposta: string | null) {
+  const c = { n: 0 };
+  const fn = async () => {
+    c.n += 1;
+    return resposta === null
+      ? { ok: false as const, limite: false, esperarSeg: 0, erro: 'x' }
+      : { ok: true as const, modelo: 'm', tokens: 1, texto: resposta };
+  };
+  return { fn, c };
+}
+
+test('editar: encurta; volta o original se perder citação, ficar mais longo, vier vazio ou falhar; texto curto nem chama', async () => {
+  const original = Array.from({ length: 20 }, (_, k) => `Frase ${k} sobre a cabana de caça e o secador [${(k % 2) + 1}].`).join(' ');
+  const ent = { pergunta_completa: 'Como fazer carne seca?' };
+  const bom = editorFalso('A cabana de caça e o secador resolvem [1]. Use o secador [2].');
+  assert.equal(await editar(original, ent, bom.fn as never), 'A cabana de caça e o secador resolvem [1]. Use o secador [2].');
+  assert.equal(bom.c.n, 1);
+  const perdeu = editorFalso('Resumo sem a segunda fonte [1].');
+  assert.equal(await editar(original, ent, perdeu.fn as never), original);
+  const cresceu = editorFalso(`${original} mais um pouco [1] [2].`);
+  assert.equal(await editar(original, ent, cresceu.fn as never), original);
+  const vazio = editorFalso('   ');
+  assert.equal(await editar(original, ent, vazio.fn as never), original);
+  const falha = editorFalso(null);
+  assert.equal(await editar(original, ent, falha.fn as never), original);
+  const curto = editorFalso('x [1]');
+  assert.equal(await editar('Custa 50 pontos de Sobrevivência [1].', ent, curto.fn as never), 'Custa 50 pontos de Sobrevivência [1].');
+  assert.equal(curto.c.n, 0);
+});
+
+test('perguntas.json: 10 perguntas válidas (pergunta, deve_ter sem acento e minúsculo, max_palavras)', () => {
+  const lista = JSON.parse(readFileSync(new URL('../pesquisa_teste/perguntas.json', import.meta.url), 'utf8')) as
+    { pergunta: unknown; deve_ter: unknown; max_palavras: unknown }[];
+  assert.equal(lista.length, 10);
+  for (const p of lista) {
+    assert.equal(typeof p.pergunta, 'string');
+    assert.ok(Array.isArray(p.deve_ter) && p.deve_ter.every((t) => typeof t === 'string' && t === normalizar(t)));
+    assert.ok(Number.isInteger(p.max_palavras) && (p.max_palavras as number) > 0);
+  }
 });

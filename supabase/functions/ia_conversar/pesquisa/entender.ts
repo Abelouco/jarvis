@@ -8,6 +8,10 @@ export type TipoPergunta = 'jogo' | 'software' | 'produto' | 'noticia' | 'pessoa
 
 const TIPOS: readonly TipoPergunta[] = ['jogo', 'software', 'produto', 'noticia', 'pessoa', 'lugar', 'ciencia', 'geral'];
 
+/** Formato da resposta: cada um tem um molde curto (ver `moldes.ts`). */
+export type Formato = 'local' | 'passos' | 'melhor' | 'comparacao' | 'fato' | 'explicacao';
+const FORMATOS: readonly Formato[] = ['local', 'passos', 'melhor', 'comparacao', 'fato', 'explicacao'];
+
 export interface Entendimento {
   /** Pergunta sem "isso", "ele", "no jogo": o assunto vem do histórico. */
   pergunta_completa: string;
@@ -23,6 +27,10 @@ export interface Entendimento {
   recente: boolean;
   /** Índice (começa em 0) da pesquisa anterior que já responde a pergunta. */
   reusar: number | null;
+  /** Como a resposta deve ser: curta e no formato da pergunta. */
+  formato: Formato;
+  /** True só se o dono pediu detalhe ("detalhe", "explica tudo", "completo", "passo a passo detalhado"). */
+  detalhe: boolean;
 }
 
 /** Pesquisa já feita antes (tabela web_searches), candidata a ser reaproveitada. */
@@ -60,6 +68,17 @@ export function limparWiki(x: unknown): string | undefined {
   return /^[a-z0-9][a-z0-9-]{1,58}$/.test(w) ? w : undefined;
 }
 
+/** Formato pela pergunta, sem IA (reserva quando o JSON do modelo falha). */
+export function formatoPadrao(pergunta: string): Formato {
+  const p = normalizar(pergunta);
+  if (/\b(onde|localizacao|fica)\b/.test(p)) return 'local';
+  if (/\bcomo (fazer|faco|obter)\b/.test(p)) return 'passos';
+  if (/\b(melhor|vale a pena|qual escolher)\b/.test(p)) return 'melhor';
+  if (/\b(diferenca|vs)\b|\bou\b.*\?/.test(p)) return 'comparacao';
+  if (/\b(o que e|por que|como funciona)\b/.test(p)) return 'explicacao';
+  return 'fato';
+}
+
 /** O mínimo que ainda dá para pesquisar quando o Groq não responde ou devolve JSON ruim. */
 export function entendimentoMinimo(pergunta: string): Entendimento {
   return {
@@ -70,6 +89,8 @@ export function entendimentoMinimo(pergunta: string): Entendimento {
     consultas: [pergunta],
     recente: false,
     reusar: null,
+    formato: formatoPadrao(pergunta),
+    detalhe: false,
   };
 }
 
@@ -89,11 +110,16 @@ export function lerEntendimento(bruto: unknown, pergunta: string, qtdAnteriores 
   let consultas = textos(j.consultas, 5, 300);
   const n = Number(j.reusar);
   const reusar = Number.isInteger(n) && n >= 1 && n <= qtdAnteriores ? n - 1 : null;
+  const formato: Formato = FORMATOS.includes(j.formato as Formato) ? (j.formato as Formato) : formatoPadrao(completa);
+  const detalhe = j.detalhe === true;
 
   // O modelo mandou pesquisar: false, ou as consultas vieram vazias de propósito (pergunta sobre o próprio app).
   const naoPesquisar = j.pesquisar === false || (Array.isArray(j.consultas) && j.consultas.length === 0 && 'consultas' in j && j.pesquisar !== true);
   if (naoPesquisar) {
-    return { pergunta_completa: completa, assunto, tipo, subperguntas: sub.length ? sub : [completa], consultas: [], recente: false, reusar: null };
+    return {
+      pergunta_completa: completa, assunto, tipo, subperguntas: sub.length ? sub : [completa], consultas: [], recente: false, reusar: null,
+      formato, detalhe,
+    };
   }
 
   if (!consultas.length) consultas = [completa];
@@ -113,6 +139,8 @@ export function lerEntendimento(bruto: unknown, pergunta: string, qtdAnteriores 
     ...(wiki ? { wiki } : {}),
     recente: j.recente === true,
     reusar,
+    formato,
+    detalhe,
   };
 }
 
@@ -139,7 +167,9 @@ export async function entender(
       content: [
         'Você prepara a pesquisa na web para responder a pergunta do dono. Entenda o assunto pelo histórico da conversa.',
         'Responda SOMENTE JSON com estes campos:',
-        '{"pesquisar": true, "pergunta_completa": "...", "assunto": "..." ou null, "tipo": "jogo|software|produto|noticia|pessoa|lugar|ciencia|geral", "subperguntas": ["..."], "consultas": ["..."], "wiki": "..." ou null, "recente": true|false, "reusar": número ou null}',
+        '{"pesquisar": true, "pergunta_completa": "...", "assunto": "..." ou null, "tipo": "jogo|software|produto|noticia|pessoa|lugar|ciencia|geral", "subperguntas": ["..."], "consultas": ["..."], "wiki": "..." ou null, "recente": true|false, "reusar": número ou null, "formato": "local|passos|melhor|comparacao|fato|explicacao", "detalhe": true|false}',
+        '- formato: o tipo de resposta que a pergunta pede. local = onde fica (ex.: "Onde fica o NPC Dyter?"); passos = como fazer (ex.: "Como fazer carne seca?"); melhor = qual é o melhor (ex.: "Qual o melhor item para vender?"); comparacao = diferença ou X ou Y (ex.: "Qual a diferença entre SSD e HD?"); explicacao = o que é, por que, como funciona (ex.: "Como funciona a fotossíntese?"); fato = uma informação direta (ex.: "Quem ganhou a Copa de 2022?").',
+        '- detalhe: true só se o dono pediu detalhe ("detalhe", "explica tudo", "completo", "passo a passo detalhado"); senão false.',
         '- pergunta_completa: reescreva a pergunta sem "ele", "isso", "no jogo": o nome do assunto vem do histórico. Ex.: "como fazer carne seca no jogo?" (conversa sobre Medieval Dynasty) vira "Como fazer carne seca no Medieval Dynasty?".',
         '- assunto: o nome próprio principal (jogo, software, produto, pessoa, lugar), como é escrito oficialmente.',
         '- subperguntas: de 1 a 4 perguntas menores que, juntas, respondem tudo. Ex.: ["onde se produz carne seca", "requisitos ou desbloqueio", "como automatizar"].',

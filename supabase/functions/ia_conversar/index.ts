@@ -68,6 +68,10 @@ function promptSistema(rota: Rota, pesquisando = false, nosDeMemoria = 0, app = 
       : rota === 'pesquisa'
         ? 'Este pedido é sobre fatos do mundo: seja preciso e completo, sem enrolação.'
         : 'Respostas curtas por padrão (1 a 4 frases); só se estenda quando pedirem detalhe.',
+    ...(pesquisando ? [] : [
+      '- Padrão: curto e direto. A 1ª frase responde. Até ~80 palavras, salvo se o dono pedir detalhe ou se for código.',
+      '- Sem introdução repetindo a pergunta e sem conclusão "Em resumo"/"Portanto".',
+    ]),
     ...(pesquisando
       ? [
         '',

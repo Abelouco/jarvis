@@ -10,6 +10,7 @@ import { escrever, type Escritor } from './escrever.ts';
 import type { Suficiencia } from './suficiencia.ts';
 import type { Trecho } from './tipos.ts';
 import { citacoesDe, citarFontes, verificar, type Verificacao } from './verificar.ts';
+import { editar } from './editor.ts';
 
 export interface EntradaRedigir {
   trechos: readonly Trecho[];
@@ -64,14 +65,14 @@ export async function redigir(e: EntradaRedigir): Promise<RespostaFinal | null> 
 
   let verif: Verificacao | null = null;
   if (!orc.passouDeExtras() && !orc.estourou()) {
-    verif = await orc.medir('verificar', () => verificar(escrito!.texto, passagens, fn));
+    verif = await orc.medir('verificar', () => verificar(escrito!.texto, passagens, fn, ent.pergunta_completa));
     if (verif.conferida && verif.total > 0 && verif.removidas / verif.total > LIMITE_FRASES_REMOVIDAS
       && !orc.passouDeExtras() && !orc.estourou()) {
       // Muita frase sem apoio: reescreve uma vez, avisando quais eram, e confere de novo.
       const segundo = await orc.medir('escrever', () =>
         escrever(ent, passagens, e.suficiencia, e.escritor, avisoDeReescrita(verif!.naoApoiadas)));
       if (segundo) {
-        const v2 = await orc.medir('verificar', () => verificar(segundo.texto, passagens, fn));
+        const v2 = await orc.medir('verificar', () => verificar(segundo.texto, passagens, fn, ent.pergunta_completa));
         escrito = segundo;
         verif = v2;
       }
@@ -87,6 +88,9 @@ export async function redigir(e: EntradaRedigir): Promise<RespostaFinal | null> 
       verificada = true;
     }
   }
+  // Editor final (depois da verificação, antes das fontes): encurta sem perder fato nem citação.
+  if (!orc.estourou()) texto = await orc.medir('editar', () => editar(texto, ent, fn));
+
   const { texto: comFontes, fontes } = citarFontes(texto, passagens);
   const citou = citacoesDe(texto).some((n) => n >= 1 && n <= passagens.length);
   const suf = e.suficiencia;

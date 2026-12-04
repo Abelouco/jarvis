@@ -96,17 +96,22 @@ export interface Verificacao {
   conferida: boolean;
 }
 
-/** Lista de {i, apoiada} do modelo -> índices de unidades sem apoio. Quem o modelo não citou fica. */
+/**
+ * Lista de {i, apoiada, relevante} do modelo -> índices de unidades para tirar. Sai a frase sem apoio
+ * e a que não é relevante (`relevante: false`), exceto a 1ª frase, que nunca sai por relevância.
+ * Formato antigo (sem `relevante`) continua valendo: só conta `apoiada`. Quem o modelo não citou fica.
+ */
 export function lerVeredito(bruto: unknown, conferiveis: readonly number[]): Set<number> | null {
   if (!bruto || typeof bruto !== 'object') return null;
   const lista = (bruto as { frases?: unknown }).frases;
   if (!Array.isArray(lista)) return null;
   const sem = new Set<number>();
   for (const item of lista) {
-    const it = item as { i?: unknown; apoiada?: unknown };
+    const it = item as { i?: unknown; apoiada?: unknown; relevante?: unknown };
     const k = Number(it?.i);
     if (!Number.isInteger(k) || k < 1 || k > conferiveis.length) continue;
     if (it.apoiada === false) sem.add(conferiveis[k - 1]!);
+    else if (it.relevante === false && k !== 1) sem.add(conferiveis[k - 1]!);
   }
   return sem;
 }
@@ -119,6 +124,7 @@ export async function verificar(
   resposta: string,
   passagens: readonly Passagem[],
   fnConversar: typeof conversar = conversarPadrao,
+  pergunta = '',
 ): Promise<Verificacao> {
   const { unidades } = dividirFrases(resposta);
   const conferiveis = unidades.map((u, i) => (u.conferir ? i : -1)).filter((i) => i >= 0);
@@ -138,10 +144,11 @@ export async function verificar(
       content: [
         'Você confere se cada frase de uma resposta está APOIADA pelas passagens citadas.',
         'Apoiada = a passagem diz isso (pode estar com outras palavras ou traduzido). Número, nome de item, local ou requisito que não está nas passagens = NÃO apoiada.',
-        'Responda SOMENTE JSON: {"frases": [{"i": 1, "frase": "início da frase", "apoiada": true}, ...]}, uma entrada para cada frase numerada.',
+        'Relevante = ajuda a responder a PERGUNTA (não só o tema). Curiosidade, dica geral ou contexto que o dono não pediu = NÃO relevante.',
+        'Responda SOMENTE JSON: {"frases": [{"i": 1, "frase": "início da frase", "apoiada": true, "relevante": true}, ...]}, uma entrada para cada frase numerada.',
       ].join('\n'),
     },
-    { role: 'user', content: `PASSAGENS:\n${blocoPassagens}\n\nFRASES:\n${blocoFrases}` },
+    { role: 'user', content: `PERGUNTA COMPLETA: ${pergunta}\n\nPASSAGENS:\n${blocoPassagens}\n\nFRASES:\n${blocoFrases}` },
   ], { json: true, temperatura: 0, maxTokens: 1200, modelo: MODELO_VERIFICADOR });
   if (r.ok) {
     try {

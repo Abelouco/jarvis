@@ -1,0 +1,12 @@
+[
+  { "pergunta": "Qual a localização exata do NPC Dyter no Medieval Dynasty?", "deve_ter": ["hornica", "noroeste"], "max_palavras": 80 },
+  { "pergunta": "Como fazer carne seca no Medieval Dynasty?", "deve_ter": ["cabana de caca", "secador"], "max_palavras": 130 },
+  { "pergunta": "Qual a melhor forma de subir Extração no Medieval Dynasty?", "deve_ter": ["arvore"], "max_palavras": 100 },
+  { "pergunta": "Qual a melhor opção para vender no mercado em Medieval Dynasty?", "deve_ter": [], "max_palavras": 100 },
+  { "pergunta": "Quem ganhou a Copa do Mundo de 2022?", "deve_ter": ["argentina"], "max_palavras": 50 },
+  { "pergunta": "Qual a capital da Austrália?", "deve_ter": ["canberra"], "max_palavras": 40 },
+  { "pergunta": "Como funciona a fotossíntese?", "deve_ter": ["luz", "glicose"], "max_palavras": 130 },
+  { "pergunta": "Qual a diferença entre SSD e HD?", "deve_ter": ["velocidade"], "max_palavras": 130 },
+  { "pergunta": "Quanto tempo leva para cozinhar um ovo cozido?", "deve_ter": ["minutos"], "max_palavras": 50 },
+  { "pergunta": "Onde fica o Monte Roraima?", "deve_ter": ["venezuela"], "max_palavras": 70 }
+]
