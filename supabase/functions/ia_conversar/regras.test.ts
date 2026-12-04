@@ -1509,3 +1509,16 @@ test('fachada da pesquisa: o que o index.ts importa continua exportado', () => {
   assert.ok(fachada.PEDE_IMAGEM instanceof RegExp);
   assert.equal(typeof redigir, 'function');
 });
+
+test('normalizarCitacoes: formato interno do gpt-oss vira [n]', async () => {
+  const { normalizarCitacoes } = await import('./pesquisa/escrever.ts');
+  assert.equal(normalizarCitacoes('Fica a noroeste【2†L1-L3】【4†L13-L16】.'), 'Fica a noroeste[2][4].');
+  assert.equal(normalizarCitacoes('Texto [3].'), 'Texto [3].');
+});
+
+test('caberNoGroq: corta a mensagem mais longa até caber', async () => {
+  const { caberNoGroq } = await import('./pesquisa/llm.ts');
+  const r = caberNoGroq([{ role: 'system', content: 'a'.repeat(30_000) }, { role: 'user', content: 'pergunta' }], 16_000);
+  assert.ok(r.reduce((s, m) => s + m.content.length, 0) <= 16_000);
+  assert.equal(r[1]!.content, 'pergunta');
+});

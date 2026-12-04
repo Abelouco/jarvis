@@ -1,5 +1,6 @@
 // Fase 4: conferir se as passagens bastam para responder cada subpergunta.
 import type { conversar } from '../provedores.ts';
+import { conversarGrande } from './llm.ts';
 import { conversar as conversarPadrao } from '../provedores.ts';
 import { normalizar } from '../sensivel.ts';
 import type { Entendimento } from './entender.ts';
@@ -89,7 +90,7 @@ export async function conferirSuficiencia(
   jaTentadas: readonly string[],
   fnConversar: typeof conversar = conversarPadrao,
 ): Promise<Suficiencia> {
-  const r = await fnConversar('groq', [
+  const r = await conversarGrande(fnConversar, [
     {
       role: 'system',
       content: [

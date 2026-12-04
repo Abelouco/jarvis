@@ -1,5 +1,6 @@
 // Fase 6: conferir cada frase da resposta contra as passagens citadas. Frase sem apoio sai.
 import type { conversar, Fonte } from '../provedores.ts';
+import { conversarGrande } from './llm.ts';
 import { conversar as conversarPadrao } from '../provedores.ts';
 import { MODELO_VERIFICADOR } from './orcamento.ts';
 import type { Passagem } from './ranquear.ts';
@@ -131,7 +132,7 @@ export async function verificar(
     .map((p) => `[${p.n}] ${p.titulo}\n${p.texto}`).join('\n\n');
   const blocoFrases = conferiveis.map((ui, k) => `${k + 1}. ${unidades[ui]!.texto.trim()}`).join('\n');
 
-  const r = await fnConversar('groq', [
+  const r = await conversarGrande(fnConversar, [
     {
       role: 'system',
       content: [

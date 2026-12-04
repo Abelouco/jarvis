@@ -39,6 +39,7 @@ export function blocoEscrita(
     '- Nomes de itens, menus e valores exatamente como aparecem nas passagens (o nome em inglês entre parênteses quando o jogo for em inglês).',
     '- Não escreva a seção "Recomendação" nem "Próximos passos" genéricos; só se isso estiver nas passagens.',
     '- Não escreva lista de links nem seção de fontes: o app mostra as fontes embaixo.',
+    '- Citações só no formato [n] (nunca 【n†...】). Listas e tabelas numeradas em sequência (1, 2, 3...), sem pular números.',
     ...(aviso ? ['', `ATENÇÃO: ${aviso}`] : []),
   ].join('\n');
 }
@@ -46,5 +47,11 @@ export function blocoEscrita(
 export async function escrever(
   ent: Entendimento, passagens: readonly Passagem[], suf: Suficiencia | null, escritor: Escritor, aviso?: string,
 ): Promise<Escrito | null> {
-  return await escritor(blocoEscrita(ent, passagens, suf, aviso));
+  const r = await escritor(blocoEscrita(ent, passagens, suf, aviso));
+  return r ? { ...r, texto: normalizarCitacoes(r.texto) } : null;
+}
+
+/** O gpt-oss às vezes cita no formato interno dele (`【8†L1-L4】`); vira `[8]`. */
+export function normalizarCitacoes(texto: string): string {
+  return texto.replace(/[【［]\s*(\d{1,3})(?:\s*†[^】］]*)?\s*[】］]/g, '[$1]');
 }

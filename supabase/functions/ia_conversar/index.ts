@@ -16,6 +16,7 @@ import { aprender, blocoMemoria, lembrar } from './memoria.ts';
 import { buscar, buscarSoImagens, lerResultados, PEDE_IMAGEM, temBusca, type Imagem, type PesquisaAnterior, type Trecho } from './busca.ts';
 import { Orcamento } from './pesquisa/orcamento.ts';
 import { redigir } from './pesquisa/redigir.ts';
+import { MAX_CHARS_GROQ } from './pesquisa/llm.ts';
 import type { Escritor } from './pesquisa/escrever.ts';
 import { consultasImagemExtras, filtrarImagens as filtrarImagensCoerentes } from './imagens.ts';
 import { pronunciasEnsinadas, resumoFalado } from './fala.ts';
@@ -276,10 +277,12 @@ Deno.serve(async (req) => {
 
   // Sensibilidade olha só o que o dono escreveu (role = 'user') e mensagens já gravadas com sensitive = true.
   const conversaSensivel = conversaEhSensivel(texto, historico);
-  // Conversa sensível nunca vai para a busca: responde direto, sem o aviso de "não pesquisei".
+  // Só a mensagem ATUAL decide se pode pesquisar. Uma pergunta sensível antiga não bloqueia a conversa
+  // para sempre: ela só fica fora do que vai para a busca (`semSensiveis`) e mantém o Groq como único provedor.
+  const mensagemSensivel = conversaEhSensivel(sens.sensivel, []);
   const rotaPedida = escolherRota(texto);
-  let rota: Rota = rotaPedida === 'pesquisa' && conversaSensivel ? 'inteligente' : rotaPedida;
-  if ((rota === 'inteligente' || rota === 'rapido') && !conversaSensivel && !ehSobreAppOuEnsino(texto) && ehFatoOuNomeProprio(texto)) {
+  let rota: Rota = rotaPedida === 'pesquisa' && mensagemSensivel ? 'inteligente' : rotaPedida;
+  if ((rota === 'inteligente' || rota === 'rapido') && !mensagemSensivel && !ehSobreAppOuEnsino(texto) && ehFatoOuNomeProprio(texto)) {
     rota = 'pesquisa';
   }
   const ordem: NomeProvedor[] = conversaSensivel
@@ -297,6 +300,10 @@ Deno.serve(async (req) => {
     if (typeof EdgeRuntime !== 'undefined') EdgeRuntime.waitUntil(p);
   };
   const conversa: MensagemIA[] = historico.map((m) => ({ role: m.role, content: m.content }));
+  // O que pode sair para a busca: sem mensagens sensíveis do dono nem respostas gravadas como sensíveis.
+  const semSensiveis: MensagemIA[] = historico
+    .filter((m, i) => i === historico.length - 1 || !(m.sensitive || (m.role === 'user' && avaliarSensibilidade(m.content).sensivel)))
+    .map((m) => ({ role: m.role, content: m.content }));
   // Tarefas por conversa: se a mensagem pede uma ação nas tarefas, executa e responde na hora.
   const pendente = await confirmacaoPendente(sb).catch(() => null);
   if (pareceTarefa(texto, !!pendente) || (await sessaoControleAtiva(sb)) !== null) {
@@ -311,10 +318,12 @@ Deno.serve(async (req) => {
     const sobreEmail = pareceEmail(texto) || /enviar este e-mail|e-mails? para a lixeira/.test(pendente ?? '')
       || pareceFinancas(texto) || /itens das finan|lançamento/.test(pendente ?? '')
       || pareceComputador(texto);
-    if (sobreEmail && !sens.sensivel) await sb.from('messages').update({ sensitive: true }).eq('id', corpo.message_id);
     const plano = await planejar(conversa, hoje, abertas, pendente, conversaSensivel || sobreEmail, contexto);
     if (plano.provedor) await registrarUso(sb, userId, plano.provedor, plano.tokens);
     if (plano.acoes.length) {
+      // Só marca a pergunta como sensível quando houve ação de e-mail/finanças/PC de verdade:
+      // "ganhar dinheiro no jogo" parece finanças, mas não pode bloquear a pesquisa da conversa.
+      if (sobreEmail && !sens.sensivel) await sb.from('messages').update({ sensitive: true }).eq('id', corpo.message_id);
       await sb.from('events').insert({
         kind: 'tool_call', payload: { conversation_id: corpo.conversation_id, ferramentas: plano.acoes.map((a) => a.ferramenta) },
       });
@@ -326,7 +335,7 @@ Deno.serve(async (req) => {
       const salva = await sb.from('messages').insert({
         conversation_id: corpo.conversation_id, role: 'assistant', content: conteudo,
         provider: plano.provedor, model: 'ferramentas', latency_ms: Date.now() - inicioAcao,
-        route: 'acao', sensitive: conversaSensivel || sobreEmail || resultados.some((r) => r.fatos?.email === true || r.fatos?.financas === true || r.fatos?.computador === true),
+        route: 'acao', sensitive: mensagemSensivel || sobreEmail || resultados.some((r) => r.fatos?.email === true || r.fatos?.financas === true || r.fatos?.computador === true),
         sources: criacoes.length ? { fontes: [], imagens: [], criacoes } : null,
       }).select().single();
       if (salva.error) return responder(500, { erro: salva.error.message });
@@ -390,7 +399,7 @@ Deno.serve(async (req) => {
   if (await interrompida()) return descartada();
 
   // Pesquisa na web pelo Tavily (nunca com assunto sensível: a pergunta iria para a busca).
-  if (rota === 'pesquisa' && !conversaSensivel && temBusca() && !sobreSi) {
+  if (rota === 'pesquisa' && !mensagemSensivel && temBusca() && !sobreSi) {
     // Avisa os aparelhos: o chat mostra "Pesquisando na internet…" e o núcleo fica violeta.
     await sb.from('events').insert({ kind: 'searching', payload: { conversation_id: corpo.conversation_id } });
     // Memória de pesquisas: se algo igual já foi pesquisado, reaproveita (rápido e sem crédito).
@@ -405,7 +414,7 @@ Deno.serve(async (req) => {
     };
     const querImagens = PEDE_IMAGEM.test(normalizar(texto));
     let { trechos, imagens, creditos, consultas, reusada, tempos, fracos, entendimento, suficiencia, orc, rodadas } = await buscar(
-      conversa, (anteriores ?? []) as PesquisaAnterior[], carregar, { imagens: querImagens },
+      semSensiveis, (anteriores ?? []) as PesquisaAnterior[], carregar, { imagens: querImagens },
     )
       .catch((e) => {
         erros.push(`busca: ${e instanceof Error ? e.message : e}`);
@@ -446,14 +455,15 @@ Deno.serve(async (req) => {
     if (reusada) console.log('ia_conversar: pesquisa reaproveitada', reusada);
     if (trechos.length) {
       const escrita = (async () => {
-        // Quem escreve: Groq e, se o Groq bater o limite, Gemini (esta conversa nunca é sensível).
+        // Quem escreve: Gemini Flash primeiro (as passagens passam do teto de 8.000 tokens/min do Groq grátis);
+        // o Groq fica de reserva, com as passagens cortadas. Mensagens sensíveis antigas nunca vão junto.
         const escritor: Escritor = async (bloco) => {
-          for (const provedor of ['groq', 'gemini'] as NomeProvedor[]) {
+          for (const provedor of ['gemini', 'groq'] as NomeProvedor[]) {
             if (!temChave(provedor) || bloqueadoAte.get(provedor)) continue;
             const r = await conversar(provedor, [
-              { role: 'system', content: `${await sistemaPara(provedor, true)}\n\n${bloco}` },
-              ...conversa,
-            ], { temperatura: 0.2, maxTokens: 2200 });
+              { role: 'system', content: `${await sistemaPara(provedor, true)}\n\n${provedor === 'groq' ? bloco.slice(0, MAX_CHARS_GROQ) : bloco}` },
+              ...semSensiveis,
+            ], { temperatura: 0.2, maxTokens: 2200, timeoutMs: provedor === 'gemini' ? 50_000 : undefined });
             if (r.ok) {
               await registrarUso(sb, userId, provedor, r.tokens);
               return { provedor, texto: r.texto, modelo: r.modelo };
@@ -506,7 +516,7 @@ Deno.serve(async (req) => {
     if (trechos.length && !resposta) pesquisaFalhou = true;
   }
   // Sem Tavily: tenta a busca embutida dos provedores (hoje indisponível no plano grátis).
-  if (!resposta && rota === 'pesquisa' && !conversaSensivel && !temBusca() && !sobreSi) {
+  if (!resposta && rota === 'pesquisa' && !mensagemSensivel && !temBusca() && !sobreSi) {
     const tentativas: [NomeProvedor, () => Promise<import('./provedores.ts').Resultado>][] = [
       ['gemini', async () => pesquisarGemini(await sistemaPara('gemini', true), conversa)],
       ['groq', async () => pesquisarGroq(await sistemaPara('groq', true), conversa)],
@@ -592,7 +602,7 @@ Deno.serve(async (req) => {
       conversation_id: corpo.conversation_id, role: 'assistant', content: resposta.texto,
       provider: resposta.provedor, model: resposta.modelo, latency_ms: Date.now() - inicio,
       route: resposta.fontes?.length || (rotaUsada === 'pesquisa') ? 'pesquisa' : rotaUsada,
-      sensitive: conversaSensivel,
+      sensitive: mensagemSensivel,
       sources: resposta.fontes?.length || resposta.imagens?.length
         ? { fontes: resposta.fontes ?? [], imagens: resposta.imagens ?? [] }
         : null,
