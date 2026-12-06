@@ -7,20 +7,17 @@ import { blocoPassagensNumeradas, type Suficiencia } from './suficiencia.ts';
 
 /** Exemplos curtos de boas respostas: o modelo copia o estilo, não o conteúdo. */
 const EXEMPLOS = `EXEMPLOS DE BOAS RESPOSTAS (copie o estilo, não o conteúdo):
-P: Onde fica o NPC Dyter no Medieval Dynasty?
-R: Num acampamento de caça cercado a noroeste de Hornica, no canto noroeste do círculo amarelo da missão "Uniegost's Story VI" [1]. Ele só aparece com essa missão ativa [2].
+P: Onde fica o Cristo Redentor?
+R: No alto do morro do Corcovado, no Rio de Janeiro, a cerca de 700 m de altitude [1]. Sobe-se pelo Trem do Corcovado, no Cosme Velho, ou de van [2].
 
-P: Como fazer carne seca no Medieval Dynasty?
-R: Na Cabana de Caça (Hunting Lodge), que já vem com o secador [1].
-Requisitos: Cabana de Caça I desbloqueada (Sobrevivência) [1].
-1. Construa a Cabana de Caça I.
-2. Tenha carne crua no inventário.
-3. Interaja com o secador (E) e escolha Carne Seca [1].
+P: Como tirar print de uma parte da tela no Windows?
+R: Com a Ferramenta de Captura, pelo atalho Win+Shift+S [1].
+1. Aperte Win+Shift+S.
+2. Arraste para marcar a área.
+3. Cole com Ctrl+V onde quiser [1].
 
-P: Qual o melhor item para vender no mercado?
-R: Mel, pela maior margem por unidade [1].
-- Custa pouco para produzir no apiário [1].
-- Vende bem o ano todo [2].`;
+P: Qual a altura do Monte Everest?
+R: 8.848,86 m, medida oficial anunciada por China e Nepal em 2020 [1].`;
 
 export interface Escrito {
   provedor: NomeProvedor;
