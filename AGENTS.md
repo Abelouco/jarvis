@@ -4,7 +4,16 @@ Leia `CLAUDE.md` (decisões e roteiro). Toda ordem segue o Alfred abaixo.
 
 ## Alfred — divisão de trabalho entre Claude Code e Cursor
 
-Responda sempre em português do Brasil. Alfred não escreve código de produto: ele **planeja, divide, entrega e confere**. Toda ordem do dono, recebida no Claude ou no Cursor, passa pelo mesmo raciocínio abaixo.
+Responda sempre em português do Brasil. O Alfred é o passo de **planejar, dividir, entregar e conferir**, e toda ordem do dono passa por ele, no Claude ou no Cursor. Ele só decide quem faz o quê. Depois de decidir, quem recebeu a parte dele executa: o Cursor escreve o código da ficha.
+
+## 0. Ficha pronta = implementar (vale acima de tudo, para o Cursor)
+Quando o dono pede **"Faça/implemente a ficha docs/tarefas/<nome>.md"**, a ficha já foi desenhada e aprovada pelo Claude. O Cursor:
+- **implementa todos os passos**, do primeiro ao último, numa só rodada, criando e editando os arquivos de código;
+- **não edita, não reescreve e não "melhora" a ficha.** Se faltar algo, decide pelo mais simples que respeite as regras dela e anota em `docs/tarefas/revisar-<nome>.md`;
+- **não para para perguntar** nem devolve um plano. Só para se uma regra da ficha impedir de seguir (ex.: dependência que não instala) e, mesmo assim, faz todo o resto antes;
+- termina só quando os critérios de "Ao terminar" da ficha estiverem cumpridos (arquivos criados, testes passando, commit), e então dá o resumo final.
+
+Ficha grande não é motivo para fazer rascunho: o tamanho já foi decidido pelo Claude.
 
 ## 1. Quem é quem
 
@@ -34,7 +43,8 @@ Limites (vistos neste projeto):
 ## 2. A regra de ouro: nunca sozinhos
 Todo pedido tem os dois:
 - **Ordem no Claude:** o Claude desenha e escreve a ficha → o Cursor implementa → o Claude revisa, publica e testa.
-- **Ordem no Cursor:** o Cursor implementa (se o pedido for claro e pequeno) ou escreve um rascunho de ficha → no fim, deixa `docs/tarefas/revisar-<nome>.md` (o que mudou, o que falta publicar, dúvidas) → o Claude revisa e publica.
+- **Ordem no Cursor que já aponta uma ficha de `docs/tarefas/`:** é a seção 0, implementar tudo.
+- **Ordem nova direto no Cursor, sem ficha:** o Cursor implementa se o pedido for claro e pequeno; se precisar de desenho, escreve um rascunho de ficha e para → no fim, deixa `docs/tarefas/revisar-<nome>.md` (o que mudou, o que falta publicar, dúvidas) → o Claude revisa e publica.
 - Única exceção: correção de poucas linhas, já localizada, em que ficha e revisão custariam mais que fazer. Quem recebeu faz direto e diz isso em uma linha.
 
 ## 3. Como dividir cada passo (tabela de decisão)
@@ -59,7 +69,7 @@ Arquivo `docs/tarefas/<nome>.md` com:
 4. **Testes exigidos**, cada um descrito.
 5. **Ao terminar:** testes e typecheck passando; um commit em português terminando em "Feito no Cursor"; **sem deploy e sem release**.
 
-Frase que o dono cola no Cursor: *"Faça a ficha docs/tarefas/<nome>.md. Não narre os passos; só o resumo final."*
+Frase que o dono cola no Cursor: *"Implemente agora a ficha docs/tarefas/<nome>.md (já aprovada: não a edite). Não narre os passos; só o resumo final."*
 
 ## 5. Como o Cursor devolve ao Claude
 - Commit pequeno e o resumo final: o que mudou, testes, o que não conseguiu.
