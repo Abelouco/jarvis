@@ -20,14 +20,13 @@ import { ligarAvisos } from './avisos';
 import { ligarComputador } from './computador';
 import { htmlAvisos, ligarAbaAvisos } from './abaAvisos';
 import { htmlFinancas, ligarAbaFinancas } from './abaFinancas';
-import { aplicarTema, ligarBotaoTema, temaSalvo } from './tema';
+import logoKorvane from './assets/marca/korvane.png';
 import { criarAvaliacao } from './avaliacao';
 import { abrirConexaoGoogle } from './conexoes';
 import { aquecerCriacoes, htmlCriacoes, ligarCliquesCriacao } from './criacoesChat';
 import { htmlConversas, ligarConversas } from './conversas';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
-aplicarTema(temaSalvo());
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const $ = <T extends HTMLElement>(sel: string) => app.querySelector<T>(sel)!;
@@ -223,10 +222,9 @@ async function montarPainel() {
   app.innerHTML = `
     <section class="painel">
       <header class="topo" data-tauri-drag-region>
-        <span class="sinal"></span>
+        <img class="logo" src="${logoKorvane}" alt="Korvane" width="22" height="22" />
         <span class="nome" data-tauri-drag-region>J.A.R.V.I.S.</span>
         <span class="espaco" data-tauri-drag-region></span>
-        <button class="conta tema" id="tema" type="button"></button>
         <button class="conta" id="sair" title="${esc(email)}">Sair</button>
       </header>
       <div class="corpo">
@@ -286,7 +284,6 @@ async function montarPainel() {
       </div>
     </section>`;
 
-  ligarBotaoTema($<HTMLButtonElement>('#tema'));
   $<HTMLButtonElement>('#sair').onclick = () => void jarvis.auth.sair();
 
   const formTarefa = ligarFormTarefa($<HTMLFormElement>('#nova'));
