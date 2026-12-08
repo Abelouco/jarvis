@@ -123,9 +123,9 @@ Também:
 - **Senhas:** o J.A.R.V.I.S. não digita senha nem código de verificação; para e pede ao dono.
 
 ## Criação
-- **Imagem:** Cloudflare Workers AI (FLUX.1 schnell), chamada pela Edge Function; o arquivo vai para o bucket privado `criacoes` e aparece na aba Criações. Quando a cota do dia acabar: avisar e oferecer para o dia seguinte.
+- **Imagem:** Cloudflare Workers AI (FLUX.1 schnell), chamada pela Edge Function; o arquivo vai para o bucket privado `criacoes` e aparece só no chat. Sem aba Criações (decisão do dono, 2026-12-08). No PC, nada é gravado no disco, a não ser que o dono clique com o botão direito em "Salvar imagem". Quando a cota do dia acabar: avisar e oferecer para o dia seguinte.
 - **Código:** o Groq (`gpt-oss-120b`) escreve o projeto em `D:\JARVIS-criacoes\<nome>`; rodar o código é um `computador_comando` (com `cf_`).
-- **Vídeo:** roteiro pelo Groq → imagens (FLUX) → narração (Piper, voz do J.A.R.V.I.S.) → montagem com ffmpeg no PC. O ffmpeg é baixado pelo app na pasta do programa e conferido por SHA-256, como o Piper.
+- **Vídeo:** roteiro pelo Groq → imagens (FLUX) → narração (Piper, voz do J.A.R.V.I.S.) → montagem no próprio app, em memória (canvas + áudio pelo MediaRecorder), sem ffmpeg e sem arquivo no disco. O vídeo pronto vai para o bucket privado `criacoes` e aparece no chat. Só vai para o disco se o dono clicar com o botão direito em "Salvar vídeo" (o menu mostra "Salvar imagem" ou "Salvar vídeo", conforme o que está sob o mouse).
 
 ## Segurança e privacidade
 - **Gemini grátis nunca recebe:** e-mail, finanças, tela do PC, nem lições sensíveis. Tudo isso vai **só pelo Groq** (o filtro de sensível marca esses domínios inteiros como sensíveis, sem depender de palavra-chave).
@@ -155,7 +155,7 @@ Também:
 | 6 | Finanças: 0021 + 0022, `financas.ts`, regras puras de fatura no core (com cópia e teste), aviso `conta_vencer` | tudo (feito em 2026-11-27: servidor, vigia, core `jarvis.financas` e aba Finanças) | — |
 | 7 | Computador, parte 1: 0023, `pc_commands` pelo Realtime, `controle.rs` (abrir, mídia, achar arquivo, ver tela), `ia_tela` | revisão e publicação (migração e funções ainda não no Supabase) | feito pelo Cursor em 2026-11-27 |
 | 8 | Computador, parte 2: modo controle (faixa, pânico, `uiautomation` + `enigo`, lote de passos), `computador_comando` com `cf_` | publicar a migração 0024 e as funções `ia_controlar` e `ia_conversar` (sem release; a versão é a v0.2.0) | feito pelo Cursor em 2026-11-27 |
-| 9 | Criação: imagem (Cloudflare), código, vídeo (ffmpeg + Piper), aba Criações | servidor e Rust | aba Criações (galeria) pela ficha |
+| 9 | Criação: imagem (Cloudflare) e código feitos; falta o vídeo (montado em memória, sem aba Criações) | servidor e ficha | vídeo no chat e "Salvar vídeo" pela ficha |
 | 10 | Release `pnpm.cmd release:pc` e teste ponta a ponta | revisão final | typecheck e testes |
 
 O dono faz sozinho:
