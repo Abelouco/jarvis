@@ -1,5 +1,6 @@
-// Criação de imagens (Fase 4 · etapa 9): Cloudflare Workers AI (FLUX.1 schnell).
-// A imagem fica no bucket privado `criacoes`; o PC só grava em D: quando o dono clica "Salvar imagem".
+// Criação de imagens e vídeos (Fase 4 · etapa 9): Cloudflare Workers AI (FLUX).
+// A imagem fica no bucket privado `criacoes`; o vídeo é montado no PC, em memória.
+// O PC só grava em D: quando o dono clica "Salvar imagem" ou "Salvar vídeo".
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { conversar } from './provedores.ts';
 import { normalizar } from './sensivel.ts';
@@ -7,13 +8,16 @@ import { falha, recibo, registrar, type Ctx, type ResultadoFerramenta } from './
 
 const DETECTOR_IMAGEM = /\b(gera|gerar|crie|cria|criar|faz|fazer|desenha|desenhar|pinta|pintar)\b.{0,40}\b(imagem|imagens|desenho|desenhos|wallpaper|papel de parede|ilustracao|foto|retrato)\b|\b(imagem|desenho|wallpaper) (de|do|da)\b/;
 const DETECTOR_CODIGO = /\b(cria|criar|crie|escreve|escreva|escrever|faz|faca|fazer|gera|gere|gerar|monte|monta|montar)\b.{0,80}\b(codigo|codigos|script|scripts|programa|programas)\b/;
-const DETECTOR = new RegExp(`(?:${DETECTOR_IMAGEM.source})|(?:${DETECTOR_CODIGO.source})`);
+const DETECTOR_VIDEO = /\b(gera|gerar|crie|cria|criar|faz|fazer|monta|montar)\b.{0,40}\b(video|videos|clipe)\b/;
+const DETECTOR = new RegExp(`(?:${DETECTOR_IMAGEM.source})|(?:${DETECTOR_CODIGO.source})|(?:${DETECTOR_VIDEO.source})`);
 export const pareceCriacao = (texto: string) => DETECTOR_IMAGEM.test(normalizar(texto));
 export const pareceCodigo = (texto: string) => DETECTOR_CODIGO.test(normalizar(texto));
+export const pareceVideo = (texto: string) => DETECTOR_VIDEO.test(normalizar(texto));
 
 /** A mesma escolha que a regra do planejador descreve, para os exemplos dos testes. */
-export function escolherCriacao(texto: string): 'criacao_codigo' | 'criacao_imagem' | null {
+export function escolherCriacao(texto: string): 'criacao_codigo' | 'criacao_imagem' | 'criacao_video' | null {
   if (pareceCodigo(texto)) return 'criacao_codigo';
+  if (pareceVideo(texto)) return 'criacao_video';
   if (pareceCriacao(texto)) return 'criacao_imagem';
   return null;
 }
@@ -163,6 +167,110 @@ export async function criacaoImagem(
   );
 }
 
+const SISTEMA_ROTEIRO = `Você escreve o roteiro de um vídeo curto narrado em português do Brasil.
+Responda só com JSON: {"titulo":"até 6 palavras","cenas":[{"narracao":"1 ou 2 frases, até 30 palavras","imagem_en":"descrição visual da cena em inglês, para um gerador de imagens"}]}.
+- Exatamente N cenas, em ordem, contando uma história com começo, meio e fim.
+- A narração é falada por uma voz que só lê português: palavras em inglês vão escritas como se pronunciam.
+- A imagem descreve o que se vê (lugar, pessoas, luz, estilo), sem texto escrito na imagem.
+- Não invente fatos sobre pessoas reais.`;
+
+export interface CenaRoteiro {
+  narracao: string;
+  imagem_en: string;
+}
+
+/** Lê o JSON do roteiro (também dentro de cerca ```json). Menos de 2 cenas válidas devolve null. */
+export function lerRoteiro(texto: string, n: number): { titulo: string; cenas: CenaRoteiro[] } | null {
+  let bruto = texto.trim();
+  const cerca = bruto.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (cerca?.[1]) bruto = cerca[1].trim();
+  let valor: unknown;
+  try { valor = JSON.parse(bruto); } catch { return null; }
+  if (!valor || typeof valor !== 'object') return null;
+  const obj = valor as { titulo?: unknown; cenas?: unknown };
+  const titulo = typeof obj.titulo === 'string' && obj.titulo.trim() ? obj.titulo.trim() : 'Vídeo';
+  const lista = Array.isArray(obj.cenas) ? obj.cenas : [];
+  const cenas: CenaRoteiro[] = [];
+  const limite = Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
+  for (const item of lista) {
+    if (cenas.length >= limite) break;
+    if (!item || typeof item !== 'object') continue;
+    const narracao = typeof (item as { narracao?: unknown }).narracao === 'string'
+      ? (item as { narracao: string }).narracao.trim() : '';
+    const imagemEn = typeof (item as { imagem_en?: unknown }).imagem_en === 'string'
+      ? (item as { imagem_en: string }).imagem_en.trim() : '';
+    if (!narracao || !imagemEn) continue;
+    cenas.push({ narracao: narracao.slice(0, 240), imagem_en: imagemEn });
+  }
+  if (cenas.length < 2) return null;
+  return { titulo, cenas };
+}
+
+function cenasPedidas(valor: unknown): number {
+  const n = Number(valor);
+  if (!Number.isFinite(n)) return 4;
+  return Math.min(5, Math.max(3, Math.round(n)));
+}
+
+export async function criacaoVideo(
+  ctx: Ctx,
+  args: Record<string, unknown>,
+  deps: { fetch?: FetchLike; account?: string; token?: string; conversar?: typeof conversar } = {},
+): Promise<ResultadoFerramenta> {
+  const pedido = String(args.pedido ?? '').trim();
+  if (!pedido) return erro('criacao_video', 'Do que deve ser o vídeo?');
+  const n = cenasPedidas(args.cenas);
+  const falar = deps.conversar ?? conversar;
+  const r = await falar('groq', [
+    { role: 'system', content: SISTEMA_ROTEIRO.replace('Exatamente N cenas', `Exatamente ${n} cenas`) },
+    { role: 'user', content: pedido },
+  ], { temperatura: 0.7, maxTokens: 1200, json: true });
+  if (!r.ok || !r.texto.trim()) return erro('criacao_video', 'Não consegui escrever o roteiro. Tente de novo.');
+  const roteiro = lerRoteiro(r.texto, n);
+  if (!roteiro) return erro('criacao_video', 'Não consegui escrever o roteiro. Tente de novo.');
+
+  const fetchFn = deps.fetch ?? fetch;
+  const { data: linha, error } = await ctx.sb.from('creations').insert({
+    kind: 'video', prompt: pedido, status: 'gerando', width: 1024, height: 1024,
+  }).select('id, user_id').single();
+  if (error || !linha) return erro('criacao_video', `Não consegui registrar a criação (${error?.message ?? 'sem id'}).`);
+  const id = linha.id as string;
+  const uid = linha.user_id as string;
+  const cenas: { narracao: string; imagem: string }[] = [];
+
+  for (let i = 0; i < roteiro.cenas.length; i++) {
+    const cena = roteiro.cenas[i]!;
+    const gerado = await gerarFlux(cena.imagem_en, 1024, 1024, fetchFn, { account: deps.account, token: deps.token });
+    if (gerado.erro || !gerado.base64) {
+      await ctx.sb.from('creations').update({ status: 'erro', error: gerado.erro ?? 'falhou' }).eq('id', id);
+      await recibo(ctx.sb, 'criacao_video', null, { id }, 'creations');
+      if (gerado.cota) return erro('criacao_video', gerado.erro!);
+      return erro('criacao_video', gerado.erro ?? 'A geração falhou.');
+    }
+    const caminho = `${uid}/${id}/cena-${i + 1}.jpg`;
+    const bytes = Uint8Array.from(atob(gerado.base64), (c) => c.charCodeAt(0));
+    const { error: errUp } = await ctx.sb.storage.from('criacoes').upload(caminho, bytes, { contentType: 'image/jpeg' });
+    if (errUp) {
+      await ctx.sb.from('creations').update({ status: 'erro', error: errUp.message }).eq('id', id);
+      return erro('criacao_video', `Gerei, mas não consegui guardar a imagem (${errUp.message}).`);
+    }
+    cenas.push({ narracao: cena.narracao, imagem: caminho });
+  }
+
+  await ctx.sb.from('creations').update({
+    status: 'roteiro',
+    roteiro: { titulo: roteiro.titulo, cenas },
+  }).eq('id', id);
+  await recibo(ctx.sb, 'criacao_video', null, { id }, 'creations');
+  return ok(
+    'criacao_video',
+    '1 vídeo',
+    `Pronto, Senhor. Escrevi o roteiro de **${roteiro.titulo}**; o vídeo está sendo montado aqui no PC.`,
+    { criacoes: [{ id }] },
+    [id],
+  );
+}
+
 const MODELO_CODIGO = 'openai/gpt-oss-120b';
 const SISTEMA_CODIGO = [
   'Você escreve o código completo e comentado em português.',
@@ -207,15 +315,15 @@ export async function criacaoCodigo(
 async function listar(ctx: Ctx, quantos = 8): Promise<ResultadoFerramenta> {
   const n = Math.min(Math.max(Number(quantos) || 8, 1), 20);
   const { data, error } = await ctx.sb.from('creations')
-    .select('id, prompt, status, local_path, created_at, width, height')
+    .select('id, kind, prompt, status, local_path, created_at, width, height')
     .is('deleted_at', null)
     .order('created_at', { ascending: false })
     .limit(n);
   if (error) return erro('criacao_listar', error.message);
-  const lista = (data ?? []) as { id: string; prompt: string; status: string; created_at: string }[];
+  const lista = (data ?? []) as { id: string; kind?: string; prompt: string; status: string; created_at: string }[];
   if (!lista.length) return ok('criacao_listar', '0', 'Nenhuma criação ainda.');
   const linhas = lista.map((c, i) =>
-    `${i + 1}. **${c.prompt.slice(0, 80)}** · ${c.status} · ${new Date(c.created_at).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}`);
+    `${i + 1}. **${c.prompt.slice(0, 80)}** · ${c.kind === 'video' ? 'vídeo' : 'imagem'} · ${c.status} · ${new Date(c.created_at).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}`);
   return ok('criacao_listar', `${lista.length}`, `Últimas criações:\n${linhas.join('\n')}`, {}, lista.map((c) => c.id));
 }
 
@@ -223,10 +331,13 @@ registrar({
   ferramentas: `
 criacao_imagem {pedido: "o que desenhar", quantidade?: 1..4}
 criacao_codigo {pedido: "o que o código deve fazer", linguagem?: "python"|"powershell"|...}
+criacao_video {pedido: "do que é o vídeo", cenas?: 3..5}
 criacao_listar {quantos?: número}`,
   regras: [
     '- IMAGEM NOVA: "gera/cria/faz uma imagem/desenho/wallpaper de…" -> criacao_imagem. Não diga que não consegue gerar imagens.',
     '- CÓDIGO NOVO: "cria/escreve/faz um código/script/programa que…" -> criacao_codigo, não computador_digitar. Pedido de explicar código é conversa normal, não esta ferramenta. Não grave arquivo e não execute.',
+    '- VÍDEO NOVO: "faz/cria/gera um vídeo sobre/de…" -> criacao_video. Não diga que não consegue fazer vídeos.',
+    '- Abrir ou tocar um vídeo que já existe (YouTube, arquivo do PC) não é criacao_video: é computador ou pesquisa.',
     '- "minhas criações"/"imagens que você fez" -> criacao_listar.',
     '- Pedir imagem da web (mapa, foto de algo real) é pesquisa, não criacao_imagem.',
   ],
@@ -234,6 +345,7 @@ criacao_listar {quantos?: número}`,
   executores: {
     criacao_imagem: (ctx, a) => criacaoImagem(ctx, a),
     criacao_codigo: (ctx, a) => criacaoCodigo(ctx, a),
+    criacao_video: (ctx, a) => criacaoVideo(ctx, a),
     criacao_listar: (ctx, a) => listar(ctx, Number(a.quantos)),
   },
   desfazer: {

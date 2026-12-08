@@ -2,6 +2,7 @@
 // a seleção, o trecho, o código ou a resposta inteira.
 import { copiar } from './markdown';
 import { avisarSalva, criacaoSob, salvarCriacao } from './criacoesChat';
+import { textoMenuCriacao } from './montarVideo';
 
 interface Item {
   rotulo: string;
@@ -50,18 +51,19 @@ export function ligarMenuCopiar(chat: HTMLElement, respostaInteira: (msg: HTMLEl
     fechar();
 
     const itens: Item[] = [];
-    const idCriacao = criacaoSob(alvo);
-    if (idCriacao) {
+    const criacao = criacaoSob(alvo);
+    if (criacao) {
+      const item = textoMenuCriacao(criacao.kind);
       itens.push({
-        rotulo: 'Salvar imagem',
+        rotulo: item.rotulo,
         texto: '',
         acao: async () => {
           const aviso = document.querySelector<HTMLElement>('#erro-chat');
           try {
-            await salvarCriacao(idCriacao);
-            avisarSalva();
+            await salvarCriacao(criacao.id);
+            avisarSalva(item.aviso);
           } catch (err) {
-            if (aviso) aviso.textContent = `Não salvei a imagem: ${err instanceof Error ? err.message : String(err)}`;
+            if (aviso) aviso.textContent = `${item.erro}: ${err instanceof Error ? err.message : String(err)}`;
           }
         },
       });

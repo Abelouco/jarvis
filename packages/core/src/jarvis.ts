@@ -1212,12 +1212,19 @@ export function criarJarvis({ db, sessao, versaoApp }: OpcoesJarvis) {
 
   // Computador (Fase 4 · etapa 7): o servidor grava o pedido; o PC executa e devolve o resultado.
   const criacoes = {
-    async porIds(ids: string[]): Promise<{ id: string; prompt: string; status: string; local_path: string | null }[]> {
+    async porIds(ids: string[]): Promise<{
+      id: string; prompt: string; status: string; local_path: string | null;
+      kind: string; roteiro: unknown; storage_path: string | null;
+    }[]> {
       if (!ids.length) return [];
-      const { data, error } = await sb.from('creations').select('id, prompt, status, local_path')
+      const { data, error } = await sb.from('creations')
+        .select('id, prompt, status, local_path, kind, roteiro, storage_path')
         .in('id', ids).is('deleted_at', null);
       if (error) throw new Error(error.message);
-      return (data ?? []) as { id: string; prompt: string; status: string; local_path: string | null }[];
+      return (data ?? []) as {
+        id: string; prompt: string; status: string; local_path: string | null;
+        kind: string; roteiro: unknown; storage_path: string | null;
+      }[];
     },
     async listar(limite = 40): Promise<{ id: string; prompt: string; status: string; local_path: string | null; created_at: string }[]> {
       const { data, error } = await sb.from('creations').select('id, prompt, status, local_path, created_at')
@@ -1234,6 +1241,40 @@ export function criarJarvis({ db, sessao, versaoApp }: OpcoesJarvis) {
       const { data, error: erroBaixar } = await sb.storage.from('criacoes').download(caminho);
       if (erroBaixar) throw new Error(erroBaixar.message);
       return data;
+    },
+    /**
+     * Pega a montagem só se ainda está em `roteiro`. Uma linha = este PC monta;
+     * zero = outro PC já pegou.
+     */
+    async assumirMontagem(id: string): Promise<boolean> {
+      const { data, error } = await sb.from('creations').update({ status: 'montando' })
+        .eq('id', id).eq('status', 'roteiro').select('id');
+      if (error) throw new Error(error.message);
+      return (data?.length ?? 0) === 1;
+    },
+    /** Bytes de um arquivo do bucket `criacoes` pelo caminho (as cenas do vídeo). */
+    async baixarArquivo(caminho: string): Promise<Blob | null> {
+      if (!caminho) return null;
+      const { data, error } = await sb.storage.from('criacoes').download(caminho);
+      if (error || !data) return null;
+      return data;
+    },
+    /** Sobe o .webm montado no PC e marca a criação como pronta. */
+    async enviarVideo(id: string, blob: Blob): Promise<void> {
+      const { data } = await sb.auth.getSession();
+      const uid = data.session?.user.id;
+      if (!uid) throw new Error('sem sessão');
+      const caminho = `${uid}/${id}.webm`;
+      const { error: erroUp } = await sb.storage.from('criacoes').upload(caminho, blob, {
+        contentType: 'video/webm', upsert: true,
+      });
+      if (erroUp) throw new Error(erroUp.message);
+      const { error } = await sb.from('creations').update({ status: 'pronta', storage_path: caminho }).eq('id', id);
+      if (error) throw new Error(error.message);
+    },
+    async falharMontagem(id: string, motivo: string): Promise<void> {
+      const { error } = await sb.from('creations').update({ status: 'erro', error: motivo }).eq('id', id);
+      if (error) throw new Error(error.message);
     },
     async marcarCaminho(id: string, localPath: string): Promise<void> {
       const { error } = await sb.from('creations').update({ local_path: localPath, status: 'pronta' }).eq('id', id);

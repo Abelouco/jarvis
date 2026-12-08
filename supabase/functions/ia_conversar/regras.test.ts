@@ -943,7 +943,8 @@ test('pesquisa: imagem só quando o dono pede', () => {
 
 
 import { filtrarImagens, filtrarPorDescricao } from './imagens.ts';
-import { criacaoCodigo, escolherCriacao, nomeArquivoCriacao } from './criacao.ts';
+import { criacaoCodigo, criacaoVideo, escolherCriacao, lerRoteiro, nomeArquivoCriacao, pareceVideo } from './criacao.ts';
+import { duracoesCenas, escalaNoTempo, textoMenuCriacao } from '../../../apps/desktop/src/montarVideo.ts';
 import type { Imagem } from './busca.ts';
 
 test('imagens: passo A mantém só as que a descrição combina', async () => {
@@ -1103,6 +1104,146 @@ test('criação: código com conversar falso devolve bloco e o planejador escolh
   assert.match(r.texto, /python soma\.py/);
   assert.deepEqual(r.ids, []);
   assert.equal('criacoes' in r.fatos, false);
+});
+
+test('criação: lerRoteiro aceita cerca, corta em n, descarta cena incompleta e devolve null com menos de 2', () => {
+  const cerca = [
+    '```json',
+    '{"titulo":"Mar ao entardecer","cenas":[',
+    '{"narracao":"O sol desce no horizonte.","imagem_en":"sunset over the sea"},',
+    '{"narracao":"","imagem_en":"empty narration"},',
+    '{"narracao":"só fala"},',
+    '{"imagem_en":"only image"},',
+    '{"narracao":"As ondas sobem na areia.","imagem_en":"waves on sand"},',
+    '{"narracao":"' + 'a'.repeat(300) + '","imagem_en":"long narration"},',
+    '{"narracao":"A noite chega quieta.","imagem_en":"quiet night beach"}',
+    ']}',
+    '```',
+  ].join('\n');
+  const cortado = lerRoteiro(cerca, 2);
+  assert.ok(cortado);
+  assert.equal(cortado.titulo, 'Mar ao entardecer');
+  assert.equal(cortado.cenas.length, 2);
+  assert.equal(cortado.cenas[0]!.imagem_en, 'sunset over the sea');
+  assert.equal(cortado.cenas[1]!.imagem_en, 'waves on sand');
+
+  const longo = lerRoteiro(cerca, 5);
+  assert.ok(longo);
+  assert.equal(longo.cenas.length, 4);
+  assert.equal(longo.cenas[2]!.narracao.length, 240);
+
+  assert.equal(lerRoteiro('{"titulo":"T","cenas":[{"narracao":"uma","imagem_en":"one"}]}', 4), null);
+  assert.equal(lerRoteiro('não é json', 4), null);
+});
+
+test('criação: vídeo com 3 cenas sobe as imagens e fica em roteiro; falha na 2ª vira erro sem roteiro', async () => {
+  function sbFalso(uploads: string[], updates: Record<string, unknown>[]) {
+    return {
+      storage: { from: () => ({ upload: async (caminho: string) => { uploads.push(caminho); return { error: null }; } }) },
+      from(tabela: string) {
+        if (tabela === 'undo_receipts') return { insert: async () => ({ error: null }) };
+        if (tabela === 'creations') {
+          return {
+            insert() {
+              return { select() { return { single: async () => ({ data: { id: 'id', user_id: 'uid' }, error: null }) }; } };
+            },
+            update(row: Record<string, unknown>) {
+              updates.push(row);
+              return { eq: async () => ({ error: null }) };
+            },
+          };
+        }
+        return { insert: async () => ({ error: null }) };
+      },
+    };
+  }
+  const roteiro = {
+    titulo: 'Mar de manhã',
+    cenas: [
+      { narracao: 'O dia começa no mar.', imagem_en: 'morning sea' },
+      { narracao: 'O sol sobe devagar.', imagem_en: 'sunrise' },
+      { narracao: 'As gaivotas passam.', imagem_en: 'seagulls' },
+    ],
+  };
+  const uploads: string[] = [];
+  const updates: Record<string, unknown>[] = [];
+  let temperatura = 0;
+  let maxTokens = 0;
+  let json = false;
+  let modelo: string | undefined = 'enviado';
+  let sistema = '';
+  const r1 = await criacaoVideo({ sb: sbFalso(uploads, updates) as never, hoje: '2026-12-08' }, { pedido: 'um vídeo sobre o mar', cenas: 3 }, {
+    fetch: async () => new Response(JSON.stringify({ success: true, result: { image: 'aaaa' } }), { status: 200 }),
+    account: 'acc',
+    token: 'tok',
+    conversar: (async (_nome, msgs, op) => {
+      temperatura = op?.temperatura ?? 0;
+      maxTokens = op?.maxTokens ?? 0;
+      json = !!op?.json;
+      modelo = op?.modelo;
+      sistema = msgs[0]?.content ?? '';
+      return { ok: true as const, texto: JSON.stringify(roteiro), modelo: 'x', tokens: 1 };
+    }) as never,
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.resumo, '1 vídeo');
+  assert.match(r1.texto, /Mar de manhã/);
+  assert.equal(temperatura, 0.7);
+  assert.equal(maxTokens, 1200);
+  assert.equal(json, true);
+  assert.equal(modelo, undefined);
+  assert.match(sistema, /Exatamente 3 cenas/);
+  assert.deepEqual(uploads, ['uid/id/cena-1.jpg', 'uid/id/cena-2.jpg', 'uid/id/cena-3.jpg']);
+  const fim = updates.at(-1)!;
+  assert.equal(fim.status, 'roteiro');
+  const gravado = fim.roteiro as { titulo: string; cenas: { imagem: string }[] };
+  assert.equal(gravado.titulo, 'Mar de manhã');
+  assert.deepEqual(gravado.cenas.map((c) => c.imagem), uploads);
+
+  const uploads2: string[] = [];
+  const updates2: Record<string, unknown>[] = [];
+  let imagens = 0;
+  const r2 = await criacaoVideo({ sb: sbFalso(uploads2, updates2) as never, hoje: '2026-12-08' }, { pedido: 'um vídeo sobre o mar', cenas: 3 }, {
+    fetch: async () => {
+      if (imagens >= 1) return new Response(JSON.stringify({ errors: [{ message: 'falhou' }] }), { status: 500 });
+      imagens += 1;
+      return new Response(JSON.stringify({ success: true, result: { image: 'aaaa' } }), { status: 200 });
+    },
+    account: 'acc',
+    token: 'tok',
+    conversar: (async () => ({ ok: true as const, texto: JSON.stringify(roteiro), modelo: 'x', tokens: 1 })) as never,
+  });
+  assert.equal(r2.ok, false);
+  assert.equal(updates2.some((u) => u.status === 'erro'), true);
+  assert.equal(updates2.some((u) => Object.prototype.hasOwnProperty.call(u, 'roteiro')), false);
+  assert.deepEqual(uploads2, ['uid/id/cena-1.jpg']);
+});
+
+test('criação: "faz um vídeo sobre o mar" é criação; "abre o vídeo do YouTube" não é', () => {
+  assert.equal(pareceVideo('faz um vídeo sobre o mar'), true);
+  assert.equal(escolherCriacao('faz um vídeo sobre o mar'), 'criacao_video');
+  assert.equal(pareceTarefa('faz um vídeo sobre o mar', false), true);
+  assert.equal(pareceVideo('abre o vídeo do YouTube'), false);
+  assert.equal(escolherCriacao('abre o vídeo do YouTube'), null);
+});
+
+test('vídeo: duração soma a pausa e o zoom vai de 1,00 a 1,08', () => {
+  assert.deepEqual(duracoesCenas([2, 3], 1), [3, 4]);
+  assert.equal(duracoesCenas([1.5], 0.6)[0]!.toFixed(1), '2.1');
+  assert.equal(escalaNoTempo(0, 8), 1);
+  assert.ok(Math.abs(escalaNoTempo(8, 8) - 1.08) < 1e-6);
+  assert.ok(Math.abs(escalaNoTempo(4, 8) - 1.04) < 1e-6);
+});
+
+test('vídeo: menu de vídeo só tem Salvar vídeo e o de imagem só tem Salvar imagem', () => {
+  const video = textoMenuCriacao('video');
+  assert.equal(video.rotulo, 'Salvar vídeo');
+  assert.equal(video.rotulo.includes('Salvar imagem'), false);
+  assert.match(video.erro, /^Não salvei o vídeo/);
+  const imagem = textoMenuCriacao('imagem');
+  assert.equal(imagem.rotulo, 'Salvar imagem');
+  assert.equal(imagem.rotulo.includes('Salvar vídeo'), false);
+  assert.match(imagem.erro, /^Não salvei a imagem/);
 });
 
 test('conversas: acha pela palavra do título, "a última" é a mais recente, sem par devolve null', async () => {

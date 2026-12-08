@@ -1333,6 +1333,7 @@ tr.md-destaque > td { background: rgba(var(--rgb-ciano-forte), 0.08); }
 .criacoes { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0 4px; }
 .criacao { position: relative; border-radius: 10px; overflow: hidden; border: 1px solid var(--borda); background: rgba(var(--rgb-superficie), 0.5); }
 .criacao-img { display: block; width: 100%; height: auto; cursor: zoom-in; }
+.criacao-video { display: block; width: 100%; height: auto; }
 /* Sempre em coluna: imagem em cima, texto embaixo. (A mensagem nova também leva a classe `nova`,
    que é o estilo flex da barra de digitação; isto vence.) */
 .msg.com-criacao { display: flex; flex-direction: column; align-items: stretch; width: 100%; max-width: 100%; }

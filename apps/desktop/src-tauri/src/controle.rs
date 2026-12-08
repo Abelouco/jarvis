@@ -751,22 +751,48 @@ pub fn caminho_dentro_criacoes(caminho: &std::path::Path) -> Result<std::path::P
     Ok(canon)
 }
 
-#[cfg(windows)]
-#[tauri::command]
-pub fn pc_salvar_criacao(nome: String, base64: String) -> Result<String, String> {
+/// Pasta (`imagens` ou `videos`) e extensão do nome. Qualquer outra pasta é recusada.
+pub fn validar_salvamento(nome: &str, pasta: &str) -> Result<(), String> {
     let nome = nome.trim();
+    let pasta = pasta.trim();
     if nome.is_empty() || nome.contains("..") || nome.contains('/') || nome.contains('\\') {
         return Err("Nome de arquivo inválido.".into());
     }
+    let ok = match pasta {
+        "imagens" => nome.to_ascii_lowercase().ends_with(".jpg"),
+        "videos" => nome.to_ascii_lowercase().ends_with(".webm"),
+        _ => return Err("Pasta inválida.".into()),
+    };
+    if !ok {
+        return Err("Extensão inválida.".into());
+    }
+    Ok(())
+}
+
+fn limite_criacao(pasta: &str) -> (usize, &'static str) {
+    if pasta.trim() == "videos" {
+        (62_914_560, "Vídeo grande demais.")
+    } else {
+        (15_000_000, "Imagem grande demais.")
+    }
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub fn pc_salvar_criacao(nome: String, base64: String, pasta: String) -> Result<String, String> {
+    validar_salvamento(&nome, &pasta)?;
+    let nome = nome.trim();
+    let pasta = pasta.trim();
     if !std::path::Path::new(r"D:\").exists() {
         return Err("disco D: não encontrado".into());
     }
-    let pasta = raiz_criacoes().join("imagens");
-    std::fs::create_dir_all(&pasta).map_err(|e| format!("Não criei a pasta: {e}"))?;
-    let destino = caminho_dentro_criacoes(&pasta.join(nome))?;
+    let dir = raiz_criacoes().join(pasta);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Não criei a pasta: {e}"))?;
+    let destino = caminho_dentro_criacoes(&dir.join(nome))?;
     let bytes = STANDARD.decode(base64.trim()).map_err(|_| "Base64 inválido.".to_string())?;
-    if bytes.len() > 15_000_000 {
-        return Err("Imagem grande demais.".into());
+    let (limite, msg) = limite_criacao(pasta);
+    if bytes.len() > limite {
+        return Err(msg.into());
     }
     std::fs::write(&destino, &bytes).map_err(|e| format!("Não gravei o arquivo: {e}"))?;
     Ok(destino.to_string_lossy().to_string())
@@ -803,8 +829,8 @@ pub fn pc_apagar_criacao(caminho: String) -> Result<(), String> {
 
 #[cfg(not(windows))]
 #[tauri::command]
-pub fn pc_salvar_criacao(nome: String, base64: String) -> Result<String, String> {
-    let _ = (nome, base64);
+pub fn pc_salvar_criacao(nome: String, base64: String, pasta: String) -> Result<String, String> {
+    let _ = (nome, base64, pasta);
     Err("Salvar criação ainda só funciona no Windows.".into())
 }
 
@@ -827,5 +853,20 @@ mod testes_criacao {
         let _ = std::fs::create_dir_all(raiz_criacoes());
         let mau = std::path::PathBuf::from(r"C:\Windows\nota.txt");
         assert!(caminho_dentro_criacoes(&mau).is_err());
+    }
+
+    #[test]
+    fn recusa_pasta_invalida() {
+        assert_eq!(validar_salvamento("a.jpg", "documentos").unwrap_err(), "Pasta inválida.");
+        assert_eq!(validar_salvamento("a.jpg", "").unwrap_err(), "Pasta inválida.");
+    }
+
+    #[test]
+    fn recusa_extensao_errada() {
+        assert!(validar_salvamento("foto.png", "imagens").is_err());
+        assert!(validar_salvamento("foto.webm", "imagens").is_err());
+        assert!(validar_salvamento("clipe.jpg", "videos").is_err());
+        assert!(validar_salvamento("foto.jpg", "imagens").is_ok());
+        assert!(validar_salvamento("clipe.webm", "videos").is_ok());
     }
 }
