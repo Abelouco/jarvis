@@ -40,8 +40,7 @@ window.KORVANE_PRODUTOS = [
     status: 'disponivel',
     cor: '52, 211, 153',
     icone: 'zap',
-    // TODO: publicar o .zip num GitHub Release (ver docs/site.md) e trocar pela forma 'github'.
-    download: { tipo: 'link', url: '' },
+    download: { tipo: 'github', repo: 'Abelouco/korvanezap', extensao: '.zip' },
     aviso:
       'O app ainda não é assinado: na primeira vez, o Windows pode avisar. Clique em "Mais informações" e depois em "Executar assim mesmo".',
   },

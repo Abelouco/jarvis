@@ -10,7 +10,7 @@ Só `produtos.js`. Cada item tem nome, textos, cor, ícone, `status` (`disponive
 Ícone novo: acrescentar um SVG em `ICONES`, no `app.js`.
 
 ## Falta para ir ao ar
-1. **KorvaneZAP:** o .exe (72 MB) não está em nenhum repositório. Criar um repo público (ex.: `Abelouco/korvanezap`), publicar um release com o `.zip` (exe + LEIA-ME) e trocar o `download` para `{ tipo: 'github', repo: 'Abelouco/korvanezap', extensao: '.zip' }`. Enquanto isso o botão mostra "Download em breve".
+1. **KorvaneZAP:** feito. Vem do release mais novo de `Abelouco/korvanezap` (asset `.zip` com exe + LEIA-ME); versão nova = novo release lá.
 2. **DP Soccer:** quando houver instalador, mudar `status` para `disponivel`, preencher descrição/destaques e o `download`.
 3. **Contato:** pôr o e-mail da empresa em `CONTATO` no `app.js` (a seção fica escondida enquanto estiver vazio).
 4. **Hospedagem (grátis):** Vercel ou Cloudflare Pages apontando para a pasta `site/`; depois ligar o domínio.
