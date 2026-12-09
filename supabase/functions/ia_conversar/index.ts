@@ -1,12 +1,12 @@
 // J.A.R.V.I.S. · Edge Function `ia_conversar`
 // Recebe a mensagem do dono, guarda no banco (RLS do próprio usuário), escolhe o caminho
 // (rápido = Groq, inteligente = Gemini Flash), troca de provedor quando um bate o limite
-// e devolve a resposta já gravada. As chaves de IA ficam só nos secrets do Supabase.
+// e devolve a resposta já gravada. O dono usa os secrets do Supabase; as outras contas, as chaves do Vault.
 //
-// Secrets: GROQ_API_KEY, GEMINI_API_KEY (opcionais um do outro), GROQ_MODEL e GEMINI_MODEL (opcionais).
+// Secrets do dono: GROQ_API_KEY, GEMINI_API_KEY (opcionais um do outro), GROQ_MODEL e GEMINI_MODEL (opcionais).
 // Regra de ouro: conteúdo sensível nunca vai para o Gemini grátis (pode treinar com os dados).
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
-import { donoDoServidor, MSG_SEM_CHAVE, podeUsarChavesDoServidor } from './dono.ts';
+import { carregarChaves, ChaveRecusada, comChaves, corpoFaltam, corpoRecusada } from './chaves.ts';
 import { avaliarSensibilidade, normalizar } from './sensivel.ts';
 import { conversaEhSensivel, ehFatoOuNomeProprio, ehSobreAppOuEnsino, escolherRota, type Rota } from './rota.ts';
 export { conversaEhSensivel } from './rota.ts';
@@ -170,8 +170,14 @@ Deno.serve(async (req) => {
   });
   const { data: u, error: erroUser } = await sb.auth.getUser(authorization.replace(/^Bearer\s+/i, ''));
   if (erroUser || !u.user) return responder(401, { erro: 'Sessão inválida. Entre de novo.' });
-  if (!podeUsarChavesDoServidor(u.user.id, donoDoServidor())) return responder(403, { erro: MSG_SEM_CHAVE });
   const userId = u.user.id;
+  const sbServico = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, {
+    auth: { persistSession: false },
+  });
+  const carregado = await carregarChaves(sbServico, userId);
+  if (!carregado.ok) return responder(403, corpoFaltam(carregado.faltam, carregado.invalidas));
+  try {
+  return await comChaves(carregado.chaves, async () => {
 
   let corpo: {
     conversation_id?: string; message_id?: string; text?: string; app?: string; voz?: boolean;
@@ -630,4 +636,9 @@ ${bloco}`.slice(0, d.maxChars);
     console.log('tempo', { plano: msPlano, busca: msBusca, imagens: msImagens, resposta: msResposta, fala: msFala, total: Date.now() - inicio });
   }
   return responder(200, { mensagem: salva.data, fala });
+  });
+  } catch (e) {
+    if (e instanceof ChaveRecusada) return responder(403, corpoRecusada(e));
+    throw e;
+  }
 });

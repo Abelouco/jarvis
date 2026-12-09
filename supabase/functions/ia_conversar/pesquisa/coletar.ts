@@ -2,6 +2,7 @@
 // (API pública do MediaWiki, sem chave) e Jina Reader para páginas que vieram sem texto.
 // Falha de uma fonte nunca derruba as outras. Só o texto da pergunta já resolvida sai daqui.
 import type { Entendimento } from './entender.ts';
+import { ChaveRecusada, recusarSeUsuario } from '../chaves.ts';
 import {
   CREDITOS_POR_CONSULTA, MAX_CHARS_DOCUMENTO, Orcamento, TIMEOUT_JINA_MS, TIMEOUT_MEDIAWIKI_MS, TIMEOUT_TAVILY_MS, USER_AGENT,
 } from './orcamento.ts';
@@ -107,6 +108,7 @@ export async function tavilyBuscar(
     }),
     signal: AbortSignal.timeout(TIMEOUT_TAVILY_MS),
   });
+  if (r.status === 401 || r.status === 403) await recusarSeUsuario('tavily');
   if (!r.ok) throw new Error(`tavily ${r.status}: ${(await r.text()).slice(0, 200)}`);
   const json = await r.json();
   const docs: Documento[] = [];
@@ -281,6 +283,7 @@ export async function coletarRodada(
   let ok = 0;
   for (const r of tavily) {
     if (r.status !== 'fulfilled') {
+      if (r.reason instanceof ChaveRecusada) throw r.reason;
       console.warn('pesquisa: tavily falhou', r.reason instanceof Error ? r.reason.message : r.reason);
       continue;
     }

@@ -14,6 +14,7 @@ import {
   proximaData, type Recorrencia,
 } from './recorrencia';
 import { apagarConversaLocal, renomearConversaLocal } from './conversas';
+import { avisarFaltaDeChaves, corpoDoErro, type ServicoChave, type StatusChaves } from './chaves';
 
 export interface OpcoesJarvis {
   db: BancoLocal;
@@ -635,14 +636,10 @@ export function criarJarvis({ db, sessao, versaoApp }: OpcoesJarvis) {
   }
 
   async function mensagemDeErro(error: unknown): Promise<string> {
-    const ctx = (error as { context?: unknown })?.context;
-    if (ctx instanceof Response) {
-      try {
-        const j = await ctx.clone().json();
-        if (j?.erro) return String(j.erro);
-      } catch {
-        /* resposta sem JSON */
-      }
+    const j = await corpoDoErro(error);
+    if (j) {
+      avisarFaltaDeChaves(j);
+      if (j.erro) return String(j.erro);
     }
     const msg = error instanceof Error ? error.message : String(error);
     return /fetch|network|rede|Failed to send/i.test(msg) ? 'Sem conexão. A mensagem ficou guardada; tente de novo.' : msg;
@@ -1390,10 +1387,38 @@ export function criarJarvis({ db, sessao, versaoApp }: OpcoesJarvis) {
     },
   };
 
+  async function invocarChaves<T>(body: Record<string, unknown>): Promise<T> {
+    const { data, error } = await sb.functions.invoke('chaves', { body });
+    if (error) {
+      const j = await corpoDoErro(error);
+      avisarFaltaDeChaves(j);
+      const codigo = j?.codigo ?? '';
+      const texto = j?.erro
+        || (codigo === 'recusada' ? 'A chave foi recusada. Cole uma nova.'
+          : codigo === 'servico_fora' ? 'O serviço não respondeu. Tente de novo em instantes.'
+          : codigo === 'chave_em_uso' ? 'Essa chave já está ligada a outra conta do JARVIS.'
+          : codigo === 'gemini_verificacao' ? 'O Google pede para confirmar pelo celular: abra o AI Studio e siga o QR code.'
+          : codigo === 'limite' ? 'Muitas tentativas nesta hora. Espere e tente de novo.'
+          : 'Não consegui usar as chaves.');
+      throw new Error(texto);
+    }
+    return data as T;
+  }
+
+  const chaves = {
+    status: () => invocarChaves<StatusChaves>({ acao: 'status' }),
+    salvar: (chave: string, servico?: ServicoChave) =>
+      invocarChaves<{ ok: true; servico: ServicoChave; final: string }>({
+        acao: 'salvar', chave, ...(servico ? { servico } : {}),
+      }),
+    remover: (servico: ServicoChave) => invocarChaves<{ ok: true }>({ acao: 'remover', servico }),
+  };
+
   return {
     iniciar,
     auth,
     avisos,
+    chaves,
     computador,
     financas,
     investimentos,

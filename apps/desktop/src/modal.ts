@@ -17,6 +17,8 @@ export function abrirModal(op: {
   titulo: string;
   corpo: HTMLElement;
   sujo?: () => boolean;
+  /** Enquanto for verdade, Esc, o × e o clique fora não fecham. `fechar()` continua fechando. */
+  travar?: () => boolean;
 }): { fechar: () => void } {
   const z = 80 + abertos.length * 2;
   const fundo = document.createElement('div');
@@ -39,6 +41,7 @@ export function abrirModal(op: {
   x.className = 'md-x';
   x.textContent = '×';
   x.setAttribute('aria-label', 'Fechar');
+  if (op.travar?.()) x.hidden = true;
   topo.append(titulo, x);
 
   const miolo = document.createElement('div');
@@ -65,6 +68,7 @@ export function abrirModal(op: {
     }
   };
   const pedir = () => {
+    if (op.travar?.()) return;
     if (op.sujo?.() && !confirm('Descartar o que foi preenchido?')) return;
     fecharDireto();
   };
@@ -80,6 +84,8 @@ export function abrirModal(op: {
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
+      x.hidden = !!op.travar?.();
+      if (op.travar?.()) return;
       pedir();
       return;
     }

@@ -1484,3 +1484,21 @@ tr.md-destaque > td { background: rgba(var(--rgb-ciano-forte), 0.08); }
 @media (max-width: 720px) {
   .inv-fatia { grid-template-columns: 1fr; }
 }
+
+.ch-raiz { display: flex; flex-direction: column; gap: 12px; }
+.ch-msg { margin: 0; color: var(--texto); font-size: 14px; line-height: 1.4; }
+.ch-passos { display: flex; flex-direction: column; }
+.ch-passo { display: flex; gap: 10px; padding: 10px 0; border-bottom: 1px solid rgba(var(--rgb-ciano), 0.12); }
+.ch-marca { width: 1.2em; font-weight: 600; }
+.ch-marca.ok { color: rgb(var(--rgb-ciano-forte)); }
+.ch-marca.ruim { color: var(--erro); }
+.ch-passo p { margin: 4px 0 8px; color: var(--texto-2); font-size: 13px; line-height: 1.4; }
+.ch-final { color: var(--apagado); font-family: var(--mono); font-size: 12px; }
+.ch-acoes { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ch-link { background: none; border: none; color: rgb(var(--rgb-ciano-forte)); padding: 0; font-size: 12px; cursor: pointer; }
+.ch-campo {
+  width: 100%; box-sizing: border-box;
+  background: rgba(var(--rgb-superficie), 0.8);
+  border: 1px solid rgba(var(--rgb-ciano), 0.2);
+  color: var(--texto); border-radius: 8px; padding: 8px 10px;
+}

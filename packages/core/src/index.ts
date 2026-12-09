@@ -8,3 +8,4 @@ export * from './financas';
 export * from './financasApi';
 export * from './investimentos';
 export * from './conversas';
+export * from './chaves';

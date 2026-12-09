@@ -7,6 +7,7 @@
 // é feita aqui e a IA só escreve a resposta a partir das passagens encontradas.
 import type { Fonte, MensagemIA } from './provedores.ts';
 import type { conversar } from './provedores.ts';
+import { ChaveRecusada, chaveDe } from './chaves.ts';
 import { conversaEhSensivel } from './rota.ts';
 import { normalizar } from './sensivel.ts';
 import { tavilyBuscar } from './pesquisa/coletar.ts';
@@ -20,9 +21,6 @@ export type { Imagem, Trecho } from './pesquisa/tipos.ts';
 export { nomePrincipalDaPergunta } from './pesquisa/nome.ts';
 export { limitarTotal, trechosFracos } from './pesquisa/pipeline.ts';
 export type { PesquisaAnterior } from './pesquisa/entender.ts';
-
-const env = (chave: string): string | undefined =>
-  typeof Deno !== 'undefined' ? Deno.env.get(chave) : undefined;
 
 /**
  * Pedido de imagem, mapa ou foto. Aplicar sobre o texto já passado em `normalizar`
@@ -55,7 +53,7 @@ export function lerResultados(results: unknown): { trechos: Trecho[]; imagens: I
 }
 
 export function temBusca(): boolean {
-  return !!env('TAVILY_API_KEY');
+  return !!chaveDe('tavily');
 }
 
 /** Tamanho máximo de um trecho de antes da v3 (cada trecho podia ter até 2.000 caracteres). */
@@ -128,14 +126,17 @@ export function blocoTrechos(trechos: Trecho[]): string {
 /** Segunda rodada: só imagens, com consultas já prontas (sem plano). */
 export async function buscarSoImagens(consultas: string[]): Promise<{ imagens: Imagem[]; creditos: number }> {
   const qs = consultas.filter(Boolean).slice(0, 2);
-  const chave = env('TAVILY_API_KEY');
+  const chave = chaveDe('tavily');
   if (!qs.length || !chave) return { imagens: [], creditos: 0 };
   const resultados = await Promise.allSettled(qs.map((q) => tavilyBuscar(q, { imagens: true, soImagens: true, fetch, chave })));
   const creditos = resultados.filter((r) => r.status === 'fulfilled').length * CREDITOS_POR_CONSULTA;
   const imagens: Imagem[] = [];
   const vistas = new Set<string>();
   for (const r of resultados) {
-    if (r.status !== 'fulfilled') continue;
+    if (r.status !== 'fulfilled') {
+      if (r.reason instanceof ChaveRecusada) throw r.reason;
+      continue;
+    }
     for (const img of r.value.imagens) {
       if (imagens.length >= 4 || vistas.has(img.url)) continue;
       vistas.add(img.url);

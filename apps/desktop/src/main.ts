@@ -23,6 +23,7 @@ import { htmlFinancas, ligarAbaFinancas } from './abaFinancas';
 import logoKorvane from './assets/marca/korvane.png';
 import { criarAvaliacao } from './avaliacao';
 import { abrirConexaoGoogle } from './conexoes';
+import { abrirChaves, chatTravadoPorChaves, depoisDoLoginChaves, ligarChaves } from './chaves';
 import { aquecerCriacoes, htmlCriacoes, ligarCliquesCriacao } from './criacoesChat';
 import { htmlConversas, ligarConversas } from './conversas';
 
@@ -226,6 +227,7 @@ async function montarPainel() {
         <span class="nome" data-tauri-drag-region>J.A.R.V.I.S.</span>
         <span class="sigla" data-tauri-drag-region>Just A Rather Very Intelligent System</span>
         <span class="espaco" data-tauri-drag-region></span>
+        <button class="conta" id="chaves" type="button">Chaves</button>
         <button class="conta" id="sair" title="${esc(email)}">Sair</button>
       </header>
       <div class="corpo">
@@ -286,6 +288,8 @@ async function montarPainel() {
     </section>`;
 
   $<HTMLButtonElement>('#sair').onclick = () => void jarvis.auth.sair();
+  $<HTMLButtonElement>('#chaves').onclick = () => void abrirChaves();
+  void depoisDoLoginChaves();
 
   const formTarefa = ligarFormTarefa($<HTMLFormElement>('#nova'));
   ligarVigiaLembretes({ pulsar: () => nucleo?.pulsar(0.8, 'criado') });
@@ -336,6 +340,10 @@ async function montarPainel() {
     const texto = campoFala.value.trim();
     // Pensando: o botão é "Parar". Com texto no campo, para e já manda o complemento
     // (a resposta interrompida some e a IA lê as duas mensagens juntas).
+    if (chatTravadoPorChaves() && !jarvis.chat.estado().pensando) {
+      void abrirChaves();
+      return;
+    }
     if (jarvis.chat.estado().pensando) {
       void jarvis.chat.interromper().then((parou) => {
         if (!parou || !texto) return;
@@ -406,6 +414,7 @@ async function montarPainel() {
     const bOpcao = alvo.closest<HTMLButtonElement>('[data-opcao]');
     if (bOpcao && !bOpcao.disabled) {
       if (jarvis.chat.estado().pensando) return;
+      if (chatTravadoPorChaves()) { void abrirChaves(); return; }
       void jarvis.chat.enviar(bOpcao.dataset.opcao ?? '');
       return;
     }
@@ -885,6 +894,7 @@ async function alternarVoz() {
   }
   if (modoVoz === 'ouvindo') return finalizarGravacao();
   if (modoVoz === 'transcrevendo' || jarvis.chat.estado().pensando) return;
+  if (chatTravadoPorChaves()) { void abrirChaves(); return; }
   try {
     avisoVoz('');
     gravacao = await gravar({
@@ -916,6 +926,7 @@ async function finalizarGravacao() {
       avisoVoz('Não entendi o que você disse. Tente de novo.');
       return;
     }
+    if (chatTravadoPorChaves()) { void abrirChaves(); return; }
     aguardandoVoz = true;
     void jarvis.chat.enviar(texto, { voz: true }).then((ok) => {
       if (!ok) aguardandoVoz = false;
@@ -1001,4 +1012,5 @@ montarControlesJanela();
 void jarvis.iniciar().then(decidirTela);
 ligarAvisos({ pulsar: () => nucleo?.pulsar(0.8, 'criado') });
 ligarComputador();
+ligarChaves();
 ligarAtualizacao();

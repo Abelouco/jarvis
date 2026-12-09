@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { currentMonitor } from '@tauri-apps/api/window';
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
-import { SUPABASE_PUBLISHABLE_KEY, SUPABASE_URL, type PcComando } from '@jarvis/core';
+import { avisarFaltaDeChaves, SUPABASE_PUBLISHABLE_KEY, SUPABASE_URL, type PcComando } from '@jarvis/core';
 import { definirModoControle } from './nucleo3d';
 import { jarvis } from './jarvis';
 
@@ -83,7 +83,8 @@ async function descreverTela(
       texto_tela: textoTela || null,
     }),
   });
-  const corpo = await r.json().catch(() => ({} as { erro?: string; texto?: string }));
+  const corpo = await r.json().catch(() => ({} as { erro?: string; texto?: string; codigo?: string }));
+  avisarFaltaDeChaves(corpo);
   if (!r.ok) throw new Error(corpo.erro || 'Não consegui descrever a tela.');
   const texto = (corpo.texto ?? '').trim();
   if (!texto) throw new Error('A descrição da tela veio vazia.');
@@ -259,6 +260,7 @@ async function plano(cmd: PcComando, historico: { passo: Passo; ok: boolean; err
     }),
   });
   const corpo = await r.json().catch(() => ({} as RespostaControle));
+  avisarFaltaDeChaves(corpo);
   if (!r.ok) throw new Error(corpo.erro || 'Não consegui decidir o próximo passo.');
   return corpo;
 }

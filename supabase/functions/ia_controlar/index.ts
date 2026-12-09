@@ -3,8 +3,8 @@
 // Devolve um lote de passos. Tela é sensível: nunca Gemini. Nada disso é gravado.
 //
 // Secret: GROQ_API_KEY (o mesmo de `ia_conversar`).
-import { donoDoServidor, MSG_SEM_CHAVE, podeUsarChavesDoServidor } from '../ia_conversar/dono.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { carregarChaves, ChaveRecusada, chaveDe, comChaves, corpoFaltam, corpoRecusada, recusarSeUsuario } from '../ia_conversar/chaves.ts';
 import { validarPlano, type Passo } from './regras.ts';
 import { chamarGroqVisao, MODELO_TEXTO_CONTROLE } from '../ia_conversar/modelos_groq.ts';
 import { blocoLicoes, licoesAtivas } from '../ia_conversar/licoes.ts';
@@ -100,7 +100,13 @@ Deno.serve(async (req) => {
   });
   const { data: u, error: erroUser } = await sb.auth.getUser(authorization.replace(/^Bearer\s+/i, ''));
   if (erroUser || !u.user) return responder(401, { erro: 'Sessão inválida. Entre de novo.' });
-  if (!podeUsarChavesDoServidor(u.user.id, donoDoServidor())) return responder(403, { erro: MSG_SEM_CHAVE });
+  const sbServico = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, {
+    auth: { persistSession: false },
+  });
+  const carregado = await carregarChaves(sbServico, u.user.id);
+  if (!carregado.ok) return responder(403, corpoFaltam(carregado.faltam, carregado.invalidas));
+  try {
+  return await comChaves(carregado.chaves, async () => {
 
   let corpo: {
     objetivo?: string;
@@ -131,7 +137,7 @@ Deno.serve(async (req) => {
     if (imagem && imagem.length <= MAX_IMAGEM && !/[^A-Za-z0-9+/=\s]/.test(imagem)) print = imagem;
   }
 
-  const chave = Deno.env.get('GROQ_API_KEY');
+  const chave = chaveDe('groq');
   if (!chave) return responder(503, { erro: 'Chave do Groq não configurada.' });
 
   const arvore = Array.isArray(corpo.arvore) ? corpo.arvore.slice(0, 300) : [];
@@ -179,9 +185,11 @@ Deno.serve(async (req) => {
         }),
       });
   } catch (e) {
+    if (e instanceof ChaveRecusada) throw e;
     console.warn('ia_controlar: groq não respondeu', e instanceof Error ? e.message : e);
     return responder(502, { erro: 'O plano não chegou a tempo.' });
   }
+  if (r.status === 401 || r.status === 403) await recusarSeUsuario('groq');
   if (r.status !== 200) {
     const bruto = await r.text().catch(() => '');
     const trecho = /data:image|base64,/i.test(bruto.slice(0, 300)) ? '[corpo omitido]' : bruto.slice(0, 300);
@@ -204,4 +212,9 @@ Deno.serve(async (req) => {
     return responder(200, { passos: [], perigo: plano.perigo, pensamento: plano.pensamento, codigo });
   }
   return responder(200, { passos: plano.passos, perigo: plano.perigo, pensamento: plano.pensamento });
+  });
+  } catch (e) {
+    if (e instanceof ChaveRecusada) return responder(403, corpoRecusada(e));
+    throw e;
+  }
 });

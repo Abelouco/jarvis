@@ -1,5 +1,8 @@
 // Provedores de IA (ambos com API no formato OpenAI). Cada um escolhe sozinho um modelo
 // disponível a partir de uma lista de preferência, porque os provedores aposentam modelos.
+// A lista fica em cache pela impressão da chave: contas diferentes podem ter modelos diferentes.
+
+import { ChaveRecusada, chaveDe, impressao, recusarSeUsuario } from './chaves.ts';
 
 export type NomeProvedor = 'groq' | 'gemini';
 
@@ -20,7 +23,7 @@ interface Provedor {
 const PROVEDORES: Record<NomeProvedor, Provedor> = {
   groq: {
     nome: 'groq',
-    chave: () => Deno.env.get('GROQ_API_KEY'),
+    chave: () => chaveDe('groq'),
     url: 'https://api.groq.com/openai/v1/chat/completions',
     modelosUrl: 'https://api.groq.com/openai/v1/models',
     preferidos: () => [
@@ -44,7 +47,7 @@ const PROVEDORES: Record<NomeProvedor, Provedor> = {
   },
   gemini: {
     nome: 'gemini',
-    chave: () => Deno.env.get('GEMINI_API_KEY'),
+    chave: () => chaveDe('gemini'),
     url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
     modelosUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/models',
     preferidos: () => [
@@ -62,16 +65,17 @@ const PROVEDORES: Record<NomeProvedor, Provedor> = {
   },
 };
 
-const cacheModelo = new Map<NomeProvedor, { id: string; ate: number }>();
-/** Modelos disponíveis na conta (para achar um substituto quando o escolhido está sobrecarregado). */
-const cacheLista = new Map<NomeProvedor, string[]>();
+const cacheModelo = new Map<string, { id: string; ate: number }>();
+/** Modelos disponíveis nesta chave (para achar um substituto quando o escolhido está sobrecarregado). */
+const cacheLista = new Map<string, string[]>();
 
 export function temChave(nome: NomeProvedor): boolean {
   return !!PROVEDORES[nome].chave();
 }
 
 async function escolherModelo(p: Provedor, chave: string, recarregar = false): Promise<string> {
-  const c = cacheModelo.get(p.nome);
+  const marca = await impressao(chave);
+  const c = cacheModelo.get(marca);
   if (!recarregar && c && c.ate > Date.now()) return c.id;
   const pref = p.preferidos();
   let id = pref[0]!;
@@ -80,19 +84,21 @@ async function escolherModelo(p: Provedor, chave: string, recarregar = false): P
       headers: { Authorization: `Bearer ${chave}` },
       signal: AbortSignal.timeout(8_000),
     });
+    if (r.status === 401 || r.status === 403) await recusarSeUsuario(p.nome);
     if (r.ok) {
       const lista: string[] = ((await r.json())?.data ?? [])
         .filter((m: { active?: boolean }) => m.active !== false)
         .map((m: { id: string }) => String(m.id).replace(/^models\//, ''));
-      cacheLista.set(p.nome, lista);
+      cacheLista.set(marca, lista);
       id = pref.find((m) => lista.includes(m))
         ?? lista.find((m) => p.serve(m) && !p.naoChat.test(m))
         ?? id;
     }
-  } catch {
+  } catch (e) {
+    if (e instanceof ChaveRecusada) throw e;
     /* sem a lista: tenta o preferido mesmo */
   }
-  cacheModelo.set(p.nome, { id, ate: Date.now() + 6 * 60 * 60 * 1000 });
+  cacheModelo.set(marca, { id, ate: Date.now() + 6 * 60 * 60 * 1000 });
   return id;
 }
 
@@ -151,12 +157,15 @@ export async function conversar(nome: NomeProvedor, mensagens: MensagemIA[], op:
       }
     }
   } catch (e) {
+    if (e instanceof ChaveRecusada) throw e;
     return { ok: false, limite: false, esperarSeg: 0, erro: `${nome}/${modelo} não respondeu a tempo (${e instanceof Error ? e.message : e})` };
   }
 
+  if (r.status === 401 || r.status === 403) await recusarSeUsuario(nome);
+
   // Sobrecarregado (503/500/529): tenta uma vez outro modelo do mesmo provedor.
   if (r.status === 503 || r.status === 500 || r.status === 529) {
-    const lista = cacheLista.get(nome) ?? [];
+    const lista = cacheLista.get(await impressao(chave)) ?? [];
     const outro = p.preferidos().find((m) => m !== modelo && lista.includes(m))
       ?? lista.find((m) => m !== modelo && p.serve(m) && !p.naoChat.test(m));
     if (outro) {
@@ -223,8 +232,8 @@ export async function pesquisarGemini(sistema: string, historico: MensagemIA[]):
     });
 
   // A busca grátis do Google não vale para todo modelo: tenta os que têm cota grátis de busca.
-  await escolherModelo(p, chave); // preenche a lista de modelos da conta
-  const lista = cacheLista.get('gemini') ?? [];
+  await escolherModelo(p, chave); // preenche a lista de modelos desta chave
+  const lista = cacheLista.get(await impressao(chave)) ?? [];
   const candidatos = [Deno.env.get('GEMINI_MODELO_BUSCA'), 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-latest']
     .filter((m): m is string => !!m && (!lista.length || lista.includes(m)));
   let modelo = candidatos[0] ?? 'gemini-2.5-flash';
@@ -233,6 +242,7 @@ export async function pesquisarGemini(sistema: string, historico: MensagemIA[]):
   for (const m of candidatos.length ? candidatos : [modelo]) {
     try {
       const tentativa = await chamar(m);
+      if (tentativa.status === 401 || tentativa.status === 403) await recusarSeUsuario('gemini');
       if (tentativa.ok) {
         r = tentativa;
         modelo = m;
@@ -240,6 +250,7 @@ export async function pesquisarGemini(sistema: string, historico: MensagemIA[]):
       }
       erros.push(`${m} ${tentativa.status}: ${(await tentativa.text()).slice(0, 160)}`);
     } catch (e) {
+      if (e instanceof ChaveRecusada) throw e;
       erros.push(`${m} sem resposta (${e instanceof Error ? e.message : e})`);
     }
   }
@@ -260,8 +271,8 @@ export async function pesquisarGemini(sistema: string, historico: MensagemIA[]):
 export async function pesquisarGroq(sistema: string, historico: MensagemIA[]): Promise<Resultado> {
   const chave = PROVEDORES.groq.chave();
   if (!chave) return { ok: false, limite: false, esperarSeg: 0, erro: 'sem chave do groq' };
-  await escolherModelo(PROVEDORES.groq, chave); // preenche a lista de modelos da conta
-  const lista = cacheLista.get('groq') ?? [];
+  await escolherModelo(PROVEDORES.groq, chave); // preenche a lista de modelos desta chave
+  const lista = cacheLista.get(await impressao(chave)) ?? [];
   // O Groq já trocou o nome desse modelo (compound-beta, groq/compound...): pega o que existir.
   const compound = lista.find((m) => /compound/i.test(m) && !/mini/i.test(m)) ?? lista.find((m) => /compound/i.test(m));
   if (!compound) {
@@ -281,8 +292,10 @@ export async function pesquisarGroq(sistema: string, historico: MensagemIA[]): P
       signal: AbortSignal.timeout(25_000),
     });
   } catch (e) {
+    if (e instanceof ChaveRecusada) throw e;
     return { ok: false, limite: false, esperarSeg: 0, erro: `groq/compound não respondeu a tempo (${e instanceof Error ? e.message : e})` };
   }
+  if (r.status === 401 || r.status === 403) await recusarSeUsuario('groq');
   if (r.status === 429) {
     const esperar = Number(r.headers.get('retry-after')) || 60;
     return { ok: false, limite: true, esperarSeg: Math.min(Math.max(esperar, 10), 3600), erro: 'limite do groq (busca)' };

@@ -2,6 +2,7 @@
 // 3 rodadas. A escrita e a verificação (fases 5 e 6) ficam em `redigir.ts`.
 import type { conversar, MensagemIA } from '../provedores.ts';
 import { conversar as conversarPadrao } from '../provedores.ts';
+import { chaveDe } from '../chaves.ts';
 import { normalizar } from '../sensivel.ts';
 import { coletarRodada, novoEstado, type Documento } from './coletar.ts';
 import { entender, type Entendimento, type PesquisaAnterior } from './entender.ts';
@@ -91,7 +92,7 @@ export async function pesquisar(
   const orc = opcoes.orcamento ?? new Orcamento();
   const fnConversar = opcoes.conversar ?? conversarPadrao;
   const fnFetch = opcoes.fetch ?? fetch;
-  const chave = opcoes.tavilyKey ?? (typeof Deno !== 'undefined' ? Deno.env.get('TAVILY_API_KEY') : undefined)
+  const chave = opcoes.tavilyKey ?? chaveDe('tavily')
     ?? (opcoes.fetch ? 'test-key' : undefined);
   const querImagens = !!opcoes.imagens;
   const pergunta = historico.at(-1)?.content ?? '';

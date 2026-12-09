@@ -3,6 +3,7 @@
 // O PC só grava em D: quando o dono clica "Salvar imagem" ou "Salvar vídeo".
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { conversar } from './provedores.ts';
+import { chaveDe } from './chaves.ts';
 import { normalizar } from './sensivel.ts';
 import { falha, recibo, registrar, type Ctx, type ResultadoFerramenta } from './tarefas.ts';
 
@@ -81,8 +82,8 @@ export async function gerarFlux(
   fetchFn: FetchLike,
   env: { account?: string; token?: string } = {},
 ): Promise<{ base64?: string; erro?: string; cota?: boolean }> {
-  const account = env.account ?? (typeof Deno !== 'undefined' ? Deno.env.get('CLOUDFLARE_ACCOUNT_ID') : undefined) ?? '';
-  const token = env.token ?? (typeof Deno !== 'undefined' ? Deno.env.get('CLOUDFLARE_AI_TOKEN') : undefined) ?? '';
+  const account = env.account ?? chaveDe('cloudflare_conta') ?? '';
+  const token = env.token ?? chaveDe('cloudflare_token') ?? '';
   if (!account || !token) return { erro: 'a geração de imagens ainda não está configurada' };
   let ultimo = 'A geração falhou.';
   let todasSemCota = true;
@@ -118,6 +119,18 @@ export async function criacaoImagem(
 ): Promise<ResultadoFerramenta> {
   const pedido = String(args.pedido ?? '').trim();
   if (!pedido) return erro('criacao_imagem', 'Do que deve ser a imagem?');
+  const tokenImagem = deps.token ?? chaveDe('cloudflare_token');
+  const contaImagem = deps.account ?? chaveDe('cloudflare_conta');
+  if (!tokenImagem || !contaImagem) {
+    return {
+      ferramenta: 'criacao_imagem',
+      ok: true,
+      resumo: 'só na conta do dono',
+      fatos: {},
+      texto: 'Criar imagem ainda é só na conta do dono.',
+      ids: [],
+    };
+  }
   const largura = Math.min(Math.max(Number(args.largura) || 1024, 256), 1024);
   const altura = Math.min(Math.max(Number(args.altura) || 1024, 256), 1024);
   const quantidade = Math.min(Math.max(Number(args.quantidade) || 1, 1), 4);

@@ -3,6 +3,8 @@
 // qwen/qwen3.8-27b aceita imagem e JSON. qwen/qwen3.6-27b foi desligado em 2026-09-14.
 // A reserva é meta-models/muse-spark-open (preview limitado). O secret GROQ_MODELO_VISAO entra na frente.
 
+import { chaveDe, recusarSeUsuario } from './chaves.ts';
+
 /** Modelos de visão, o melhor primeiro. */
 export const MODELOS_VISAO_BASE = ['qwen/qwen3.8-27b', 'meta-models/muse-spark-open'];
 
@@ -61,7 +63,7 @@ export async function chamarGroqVisao(
   corpo: Record<string, unknown>,
   opcoes?: { semRaciocinio?: boolean },
 ): Promise<Response> {
-  const chave = Deno.env.get('GROQ_API_KEY') ?? '';
+  const chave = chaveDe('groq') ?? '';
   const modelos = modelosVisao();
   const semRaciocinio = opcoes?.semRaciocinio === true;
   let ultima: Response | null = null;
@@ -69,6 +71,7 @@ export async function chamarGroqVisao(
     const pedido = { ...corpo, model, ...(semRaciocinio ? { reasoning_effort: 'none' } : {}) };
     let r = await postGroq(chave, pedido);
     ultima = r;
+    if (r.status === 401 || r.status === 403) await recusarSeUsuario('groq');
     if (semRaciocinio && r.status === 400) {
       const mensagem = await mensagemGroq(r);
       if (/reasoning/i.test(mensagem)) {
@@ -76,6 +79,7 @@ export async function chamarGroqVisao(
         ultima = r;
       }
     }
+    if (r.status === 401 || r.status === 403) await recusarSeUsuario('groq');
     if (r.status === 404 || r.status === 400) {
       const mensagem = await mensagemGroq(r);
       if (modeloIndisponivel(r.status, mensagem)) {
