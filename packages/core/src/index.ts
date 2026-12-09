@@ -6,4 +6,5 @@ export * from './markdown';
 export * from './recorrencia';
 export * from './financas';
 export * from './financasApi';
+export * from './investimentos';
 export * from './conversas';

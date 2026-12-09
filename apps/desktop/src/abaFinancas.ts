@@ -13,6 +13,7 @@ import { gradienteDoCartao, htmlBolinhaCartao, htmlMiniCartao } from './cartaoVi
 import { jarvis } from './jarvis';
 import { abrirMenu, mostrarToast, teclaDoMenu } from './menuFlutuante';
 import { abrirModal, fecharModais } from './modal';
+import { ligarInvestimentos } from './abaInvestimentos';
 
 const BANDEIRAS_URL: Record<string, string> = {
   visa: new URL('./assets/bandeiras/visa.svg', import.meta.url).href,
@@ -429,8 +430,10 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
       return [...mapa.entries()].map(([codigo, v]) => `<small class="fn-outras fn-moeda">${formatarCentavos(v, codigo)} em ${nomeMoeda(codigo)}</small>`).join('');
     };
     const pontos = (qual: 'saldo' | 'fatura' | 'receitas' | 'despesas') => serie.map((s) => qual === 'receitas' ? s.receitas : qual === 'despesas' ? s.despesas : somaNa(qual, dataDoMes(s.mes)));
-    const num = (cls: string, titulo: string, valor: number, extra: string, delta: string, linha: number[]) =>
-      `<div class="fn-num ${cls}"><span>${titulo}</span><strong class="fn-moeda">${formatarCentavos(valor, 'BRL')}</strong>${extra}${delta}${sparkline(linha)}</div>`;
+    const num = (cls: string, titulo: string, valor: number, extra: string, delta: string, linha: number[]) => {
+      const oque = cls === 'fn-num-saldo' ? '<button type="button" class="fn-oque">O que fazer?</button>' : '';
+      return `<div class="fn-num ${cls}">${oque}<span>${titulo}</span><strong class="fn-moeda">${formatarCentavos(valor, 'BRL')}</strong>${extra}${delta}${sparkline(linha)}</div>`;
+    };
     $<HTMLElement>('.fn-nums').innerHTML = [
       num('fn-num-saldo', 'Saldo em contas', saldo, linhasFora('saldo') + linhaLimite, htmlDelta(saldo, saldoAnt, mesAnt, false), pontos('saldo')),
       num('fn-num-rec', 'Receitas do mês', atual?.receitas ?? 0, '', htmlDelta(atual?.receitas ?? 0, anterior?.receitas ?? 0, mesAnt, false), pontos('receitas')),
@@ -1143,6 +1146,7 @@ export function ligarAbaFinancas(raiz: HTMLElement, op: { pulsar: () => void }) 
   }
 
   $<HTMLButtonElement>('.fn-nova-fixa').onclick = () => abrirFixa();
+  ligarInvestimentos(raiz);
 
   recarregar();
   return { recarregar };

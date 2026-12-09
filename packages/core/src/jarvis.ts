@@ -4,6 +4,7 @@ import type { Session, SupabaseClient } from '@supabase/supabase-js';
 import { criarCliente, ouvirEventos, type ArmazenamentoSessao } from './supabase';
 import { respostasDepoisDoParar } from './chatRegras';
 import { criarFinancas } from './financasApi';
+import type { AnaliseCompleta, HistoricoDia, Perfil, PerfilSalvo, Simulacao } from './investimentos';
 import { novoId, prepararBanco, TABELAS_SYNC, type BancoLocal, type TabelaSync, type Valor } from './local';
 import type {
   ColunaQuadro, Fonte, Imagem, LembrarTarefa, Notice, NoticeRule, NoticeSettings, JarvisEvent, Memory, Message, Prioridade, Project, Reminder, StatusProjeto, Task,
@@ -1048,6 +1049,7 @@ export function criarJarvis({ db, sessao, versaoApp }: OpcoesJarvis) {
 
   /** Finanças (Fase 4 · etapa 6): direto no Supabase, sem banco local. */
   const financas = criarFinancas(sb, () => hojeSP());
+  const investimentos = criarInvestimentos(sb);
 
   /** Avisos (Fase 3). O vigia roda no servidor; o aparelho só diz que está aberto. */
   const avisos = {
@@ -1394,6 +1396,7 @@ export function criarJarvis({ db, sessao, versaoApp }: OpcoesJarvis) {
     avisos,
     computador,
     financas,
+    investimentos,
     feedback,
     conexoes,
     criacoes,
@@ -1416,6 +1419,40 @@ export function criarJarvis({ db, sessao, versaoApp }: OpcoesJarvis) {
       ouvintesEvento.add(f);
       return () => { ouvintesEvento.delete(f); };
     },
+  };
+}
+
+function criarInvestimentos(sb: SupabaseClient) {
+  async function chamar<T>(body: Record<string, unknown>): Promise<T> {
+    const { data, error } = await sb.functions.invoke('investimentos', { body });
+    if (error) {
+      let codigo = error.message;
+      const ctx = (error as { context?: { clone?: () => { json: () => Promise<{ erro?: string }> } } }).context;
+      if (ctx && typeof ctx.clone === 'function') {
+        try {
+          const j = await ctx.clone().json();
+          if (j?.erro) codigo = String(j.erro);
+        } catch { /* o corpo não era JSON */ }
+      }
+      throw new Error(codigo);
+    }
+    if (data && typeof data === 'object' && 'erro' in data && (data as { erro?: unknown }).erro) {
+      throw new Error(String((data as { erro: unknown }).erro));
+    }
+    return data as T;
+  }
+  return {
+    modo: () => chamar<{ modo: 'completo' | 'educativo' }>({ acao: 'modo' }),
+    salvarPerfil: (respostas: Record<string, string>) => chamar<{ perfil: Perfil }>({ acao: 'perfil_salvar', respostas }),
+    async perfil(): Promise<PerfilSalvo | null> {
+      const { data, error } = await sb.from('invest_profiles')
+        .select('id, perfil, respostas, data').is('deleted_at', null).maybeSingle();
+      if (error) throw new Error(error.message);
+      return (data as PerfilSalvo | null) ?? null;
+    },
+    simular: (valorCentavos: number) => chamar<Simulacao>({ acao: 'simular', valor_centavos: valorCentavos }),
+    analisar: (refazer?: boolean) => chamar<AnaliseCompleta>({ acao: 'analisar', ...(refazer ? { refazer: true } : {}) }),
+    historico: () => chamar<{ dias: HistoricoDia[] }>({ acao: 'historico' }),
   };
 }
 

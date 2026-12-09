@@ -1,0 +1,36 @@
+# Cotações e fundamentos, de segunda a sexta às 21:00 (Brasília).
+# O cron é UTC: 00:00 de terça a sábado = 21:00 de segunda a sexta em São Paulo.
+# Secrets: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, BRAPI_TOKEN. O log só imprime contagens.
+name: Mercado diário
+
+on:
+  schedule:
+    - cron: '0 0 * * 2-6'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Biblioteca leve de zip
+        working-directory: scripts/mercado
+        run: npm install --no-package-lock --no-fund --no-audit
+
+      - name: Atualizar mercado
+        working-directory: scripts/mercado
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          BRAPI_TOKEN: ${{ secrets.BRAPI_TOKEN }}
+          CVM_FORCADA: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
+        run: node --experimental-strip-types atualizar.ts
