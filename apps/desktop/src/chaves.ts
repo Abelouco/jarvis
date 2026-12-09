@@ -46,6 +46,9 @@ function aplicarTrava(): void {
   if (micro) micro.disabled = travado;
 }
 
+/** Groq, Tavily e a chave clássica do Google. */
+const PREFIXO_CONHECIDO = /^(gsk_|tvly-|AIza)[A-Za-z0-9_-]+$/;
+
 function pareceChave(texto: string): boolean {
   const c = texto.trim();
   return c.length >= 20 && c.length <= 300 && !/\s/.test(c);
@@ -222,7 +225,7 @@ async function tentar(bruto: string, servico?: ServicoChave): Promise<void> {
   if (msg) msg.textContent = 'Conferindo…';
   try {
     await jarvis.chaves.salvar(chave, servico);
-    ultimaAuto = chave;
+    ultimaAuto = `${chave.length}:${chave.slice(-6)}`;
     await recarregar();
   } catch (e) {
     if (msg) msg.textContent = e instanceof Error ? e.message : 'Não consegui conferir a chave.';
@@ -242,7 +245,11 @@ async function colarSozinho(): Promise<void> {
   }
   const limpo = lido.trim();
   lido = '';
-  if (!pareceChave(limpo) || limpo === ultimaAuto) return;
-  ultimaAuto = limpo;
+  // Só formatos conhecidos saem sozinhos (uma senha copiada nunca vai ao servidor por acaso).
+  // Chave de outro formato entra pelo campo "Cole aqui".
+  if (!pareceChave(limpo) || !PREFIXO_CONHECIDO.test(limpo)) return;
+  const marca = `${limpo.length}:${limpo.slice(-6)}`;
+  if (marca === ultimaAuto) return;
+  ultimaAuto = marca;
   await tentar(limpo, servicoAlvo ?? undefined);
 }

@@ -66,7 +66,9 @@ async function conferir(servicoChave: Servico, chave: string): Promise<
     return { ok: false, status: 503, codigo: 'servico_fora' };
   }
   if (r.status === 200) return { ok: true };
-  if (r.status === 401 || r.status === 403) {
+  // O Google responde chave errada com 400 API_KEY_INVALID (não 401/403).
+  const recusaDoGoogle = servicoChave === 'gemini' && r.status === 400;
+  if (r.status === 401 || r.status === 403 || recusaDoGoogle) {
     const texto = await r.text().catch(() => '');
     if (servicoChave === 'gemini' && texto.includes('FREE_TIER_VERIFICATION_REQUIRED')) {
       return {

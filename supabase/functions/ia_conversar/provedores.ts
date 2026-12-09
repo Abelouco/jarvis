@@ -162,6 +162,8 @@ export async function conversar(nome: NomeProvedor, mensagens: MensagemIA[], op:
   }
 
   if (r.status === 401 || r.status === 403) await recusarSeUsuario(nome);
+  // O Google responde chave revogada ou errada com 400 API_KEY_INVALID.
+  if (nome === 'gemini' && r.status === 400 && /API_KEY_INVALID/.test(await r.clone().text())) await recusarSeUsuario('gemini');
 
   // Sobrecarregado (503/500/529): tenta uma vez outro modelo do mesmo provedor.
   if (r.status === 503 || r.status === 500 || r.status === 529) {
@@ -243,6 +245,7 @@ export async function pesquisarGemini(sistema: string, historico: MensagemIA[]):
     try {
       const tentativa = await chamar(m);
       if (tentativa.status === 401 || tentativa.status === 403) await recusarSeUsuario('gemini');
+      if (tentativa.status === 400 && /API_KEY_INVALID/.test(await tentativa.clone().text())) await recusarSeUsuario('gemini');
       if (tentativa.ok) {
         r = tentativa;
         modelo = m;

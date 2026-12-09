@@ -3,6 +3,7 @@
 // grátis) e só caem no Groq com o texto cortado. Nunca há conteúdo sensível aqui: a pesquisa só roda
 // quando a mensagem atual não é sensível, e o histórico sensível fica fora (`semSensiveis` no index).
 import type { conversar, MensagemIA } from '../provedores.ts';
+import { chaveDe as chaveDaConta } from '../chaves.ts';
 
 /** Teto de caracteres para caber no Groq grátis (~8.000 tokens por minuto, com folga para a resposta). */
 export const MAX_CHARS_GROQ = 16_000;
@@ -31,9 +32,12 @@ export const CASCATA: readonly Degrau[] = [
   { provedor: 'groq', maxChars: MAX_CHARS_GROQ, timeoutMs: 30_000 },
 ];
 
-/** Degrau que bateu o limite fica de fora por alguns minutos nesta instância (não perde tempo tentando). */
+/**
+ * Degrau que bateu o limite fica de fora por alguns minutos nesta instância (não perde tempo tentando).
+ * A marca leva o final da chave da conta: a cota de um usuário esgotada não tira o degrau dos outros.
+ */
 const esgotadoAte = new Map<string, number>();
-const chaveDe = (d: Degrau) => `${d.provedor}/${d.modelo ?? 'padrao'}`;
+const chaveDe = (d: Degrau) => `${d.provedor}/${d.modelo ?? 'padrao'}/${(chaveDaConta(d.provedor) ?? '').slice(-8)}`;
 export function degrausLivres(agora = Date.now()): Degrau[] {
   return CASCATA.filter((d) => (esgotadoAte.get(chaveDe(d)) ?? 0) <= agora);
 }
