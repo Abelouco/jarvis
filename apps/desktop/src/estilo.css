@@ -176,6 +176,7 @@ input { font: inherit; }
 }
 .topo .logo { width: 22px; height: 22px; border-radius: 5px; flex-shrink: 0; pointer-events: none; }
 .topo .nome { font-weight: 300; letter-spacing: 0.4em; color: var(--ciano); font-size: 15px; }
+.topo .sigla { margin-left: 2px; min-width: 0; font-weight: 300; font-size: 11px; letter-spacing: 0.12em; color: rgba(var(--rgb-ciano-forte), 0.55); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .topo .espaco { flex: 1; }
 @keyframes piscar { 50% { opacity: 0.3; } }
 .conta { background: none; border: 1px solid var(--borda); color: var(--texto-2); border-radius: 999px; padding: 6px 12px; font-size: 12px; }

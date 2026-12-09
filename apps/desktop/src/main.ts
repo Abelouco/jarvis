@@ -224,6 +224,7 @@ async function montarPainel() {
       <header class="topo" data-tauri-drag-region>
         <img class="logo" src="${logoKorvane}" alt="Korvane" width="22" height="22" />
         <span class="nome" data-tauri-drag-region>J.A.R.V.I.S.</span>
+        <span class="sigla" data-tauri-drag-region>Just A Rather Very Intelligent System</span>
         <span class="espaco" data-tauri-drag-region></span>
         <button class="conta" id="sair" title="${esc(email)}">Sair</button>
       </header>
