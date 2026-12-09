@@ -238,13 +238,21 @@ Deno.serve(async (req) => {
       const inicio = Date.now();
       for (const ativo of ativos) {
         const extra = ativo.motivo;
-        const fatos = fatosDe(ativo);
-        if (anteriores.has(ativo.ticker)) ativo.motivo = limparTexto(anteriores.get(ativo.ticker) ?? textoPronto(fatos));
-        else if (Date.now() - inicio > 40_000) ativo.motivo = textoPronto(fatos);
-        else ativo.motivo = await motivoGroq(fatos);
+        // O texto-base não leva valor nem cotas (mudam todo dia e já aparecem no card),
+        // e só é reaproveitado se a nota e os critérios cumpridos forem os mesmos.
+        const fatos = { ...fatosDe(ativo), valor_cents: null, cotas: null };
+        const assinatura = assinaturaDe(ativo);
+        const antigo = anteriores.get(ativo.ticker);
+        let base: string;
+        if (antigo && antigo.assinatura === assinatura) base = limparTexto(antigo.base);
+        else if (Date.now() - inicio > 40_000) base = textoPronto(fatos);
+        else base = await motivoGroq(fatos);
+        let motivo = base;
         const min = mercado.inds.get(ativo.ticker)?.valor_minimo_cents;
-        if (min != null && min > 0) ativo.motivo = limparTexto(`${ativo.motivo} O mínimo informado na fonte deste dia é ${reais(min)}.`);
-        if (extra) ativo.motivo = limparTexto(`${ativo.motivo} ${extra}`);
+        if (min != null && min > 0) motivo = limparTexto(`${motivo} O mínimo informado na fonte deste dia é ${reais(min)}.`);
+        if (extra) motivo = limparTexto(`${motivo} ${extra}`);
+        ativo.motivo = motivo;
+        Object.assign(ativo, { motivo_base: base, assinatura });
       }
 
       const resposta: AnaliseCompleta = {
@@ -300,11 +308,16 @@ function fatosDe(a: AtivoCarteira): FatosMotivo {
   };
 }
 
-function motivosAnteriores(carteira: unknown): Map<string, string> {
-  const mapa = new Map<string, string>();
-  const ativos = (carteira as { ativos?: { ticker?: string; motivo?: string }[] } | null)?.ativos ?? [];
+function assinaturaDe(a: AtivoCarteira): string {
+  return `${a.nota}|${a.criterios.map((c) => (c.ok ? '1' : '0')).join('')}`;
+}
+
+/** Só textos-base gravados com assinatura (análises antigas, sem ela, não são reaproveitadas). */
+function motivosAnteriores(carteira: unknown): Map<string, { base: string; assinatura: string }> {
+  const mapa = new Map<string, { base: string; assinatura: string }>();
+  const ativos = (carteira as { ativos?: { ticker?: string; motivo_base?: string; assinatura?: string }[] } | null)?.ativos ?? [];
   for (const a of ativos) {
-    if (a.ticker && a.motivo) mapa.set(a.ticker, a.motivo);
+    if (a.ticker && a.motivo_base && a.assinatura) mapa.set(a.ticker, { base: a.motivo_base, assinatura: a.assinatura });
   }
   return mapa;
 }
@@ -397,7 +410,10 @@ async function lerBase(sb: ReturnType<typeof createClient>, hoje: string) {
     else saldo += saldoConta(c, lancs, hoje);
   }
   const ate = somarDias(hoje, 30);
-  const aVencer30 = aVencer(lancs, fixas, hoje, ate).filter((i) => i.kind === 'despesa').reduce((s, i) => s + i.valor, 0);
+  // Compras no cartão já estão nas faturas: fora do "a vencer" para não descontar duas vezes.
+  const cartoes = new Set(contas.filter((c) => c.kind === 'cartao').map((c) => c.id));
+  const foraCartao = <T extends { account_id: string | null }>(x: T) => !x.account_id || !cartoes.has(x.account_id);
+  const aVencer30 = aVencer(lancs.filter(foraCartao), fixas.filter(foraCartao), hoje, ate).filter((i) => i.kind === 'despesa').reduce((s, i) => s + i.valor, 0);
   const mesFechado = mesDe(somarMeses(hoje, -1));
   const serie = serieMeses(lancs, mesFechado, 3);
   const alvo = reservaAlvo(serie);
