@@ -278,8 +278,8 @@
       "setor": "Consumo"
     },
     {
-      "ticker": "ARZZ3",
-      "nome": "Arezzo",
+      "ticker": "AZZA3",
+      "nome": "Azzas 2154",
       "setor": "Consumo"
     },
     {
@@ -795,11 +795,6 @@
     {
       "ticker": "HFOF11",
       "nome": "Hedge TOP",
-      "setor": "Fundo de fundos"
-    },
-    {
-      "ticker": "BCFF11",
-      "nome": "BTG Fundo de Fundos",
       "setor": "Fundo de fundos"
     }
   ]

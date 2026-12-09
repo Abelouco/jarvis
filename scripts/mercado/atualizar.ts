@@ -777,6 +777,9 @@ function aplicarPrecoCvm(hoje: string, itens: ItemUni[], acervo: Acervo, inds: M
   for (const item of itens) {
     const cnpj = cnpjDe(item.cnpj);
     if (!cnpj) continue;
+    // Unit (ação terminada em 11, ex.: TAEE11) é um pacote de várias ações: o preço dela
+    // dividido pelo valor de UMA ação multiplicaria P/VP e DY. Sem a composição da unit, fica sem dado.
+    if (/11$/.test(item.ticker)) continue;
     const row = inds.get(item.ticker) ?? indVazio(item.ticker, hoje);
     const preco = row.preco_cents != null ? row.preco_cents / 100 : null;
     const qtd = acervo.acoes.get(cnpj)?.valor ?? null;
