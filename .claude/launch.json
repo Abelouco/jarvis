@@ -6,6 +6,12 @@
       "runtimeExecutable": "pnpm",
       "runtimeArgs": ["--filter", "@jarvis/desktop", "exec", "vite", "--port", "1430"],
       "port": 1430
+    },
+    {
+      "name": "site",
+      "runtimeExecutable": "npx.cmd",
+      "runtimeArgs": ["-y", "http-server", "site", "-p", "1440", "-c-1", "--silent"],
+      "port": 1440
     }
   ]
 }

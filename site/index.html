@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Korvane — Software que trabalha por você</title>
+    <meta name="description" content="Korvane: J.A.R.V.I.S., KorvaneZAP e os próximos projetos. Baixe grátis para Windows." />
+    <meta name="theme-color" content="#04060b" />
+    <meta property="og:title" content="Korvane" />
+    <meta property="og:description" content="Software que trabalha por você. Baixe o J.A.R.V.I.S. e o KorvaneZAP." />
+    <meta property="og:image" content="img/korvane-app.png" />
+    <link rel="icon" href="img/korvane-app.png" />
+    <link rel="stylesheet" href="estilo.css" />
+  </head>
+  <body>
+    <header class="topo">
+      <a class="marca" href="#inicio" aria-label="Korvane, início">
+        <img src="img/korvane-app.png" alt="" width="32" height="32" />
+        <span>Korvane</span>
+      </a>
+      <nav aria-label="Seções">
+        <a href="#produtos">Produtos</a>
+        <a href="#por-que">Por que Korvane</a>
+        <a href="#contato">Contato</a>
+      </nav>
+      <a class="botao pequeno" href="#produtos">Baixar</a>
+    </header>
+
+    <main>
+      <section id="inicio" class="hero">
+        <div class="hero-texto">
+          <p class="selo">Feito no Brasil</p>
+          <h1>Software que <span class="brilho-texto">trabalha por você</span>.</h1>
+          <p class="sub">
+            A Korvane cria programas leves, rápidos e que respeitam seus dados. Começamos pelo seu PC:
+            um assistente de IA de verdade e um WhatsApp que não pesa.
+          </p>
+          <div class="acoes">
+            <a class="botao" href="#produto-jarvis">Conhecer o J.A.R.V.I.S.</a>
+            <a class="botao fantasma" href="#produtos">Ver todos os produtos</a>
+          </div>
+        </div>
+        <div class="hero-k" aria-hidden="true">
+          <div class="anel"></div>
+          <div class="anel dois"></div>
+          <div class="k"><img src="img/korvane-k.png" alt="" /></div>
+        </div>
+      </section>
+
+      <section id="produtos" class="secao">
+        <header class="secao-topo">
+          <p class="selo">Produtos</p>
+          <h2>Baixe e use hoje</h2>
+          <p class="sub">Tudo grátis. Novos projetos entram aqui assim que ficam prontos.</p>
+        </header>
+        <div id="lista-produtos" class="produtos"></div>
+      </section>
+
+      <section id="por-que" class="secao">
+        <header class="secao-topo">
+          <p class="selo">Por que Korvane</p>
+          <h2>Pequeno por fora, forte por dentro</h2>
+        </header>
+        <div class="pilares">
+          <article>
+            <div class="pilar-icone" aria-hidden="true">⚡</div>
+            <h3>Leve e rápido</h3>
+            <p>Abre na hora e gasta pouco do seu PC. Cada programa faz o que promete, sem enfeite pesando.</p>
+          </article>
+          <article>
+            <div class="pilar-icone" aria-hidden="true">🔒</div>
+            <h3>Seus dados são seus</h3>
+            <p>O que é seu fica guardado só para você. Nada de vender informação nem anúncio escondido.</p>
+          </article>
+          <article>
+            <div class="pilar-icone" aria-hidden="true">↻</div>
+            <h3>Sempre atualizado</h3>
+            <p>Os programas se atualizam sozinhos. Você instala uma vez e recebe o que há de novo.</p>
+          </article>
+        </div>
+      </section>
+
+      <section id="contato" class="secao contato">
+        <h2>Fale com a Korvane</h2>
+        <p class="sub">Ideia, problema ou parceria: é só chamar.</p>
+        <a class="botao" id="link-contato" href="#">Enviar mensagem</a>
+      </section>
+    </main>
+
+    <footer class="rodape">
+      <div class="marca">
+        <img src="img/korvane-app.png" alt="" width="24" height="24" />
+        <span>Korvane</span>
+      </div>
+      <nav aria-label="Documentos">
+        <a href="https://github.com/Abelouco/jarvis/blob/main/PRIVACIDADE.md">Privacidade</a>
+        <a href="https://github.com/Abelouco/jarvis/blob/main/TERMOS-DE-USO.md">Termos de uso</a>
+      </nav>
+      <p>© <span id="ano"></span> Korvane. Todos os direitos reservados.</p>
+    </footer>
+
+    <script src="produtos.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>
