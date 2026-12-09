@@ -350,7 +350,7 @@ async function tesouro(hoje: string, inds: Map<string, Ind>, ativos: { ticker: s
     row.vencimento = u.venc;
     row.valor_minimo_cents = u.min != null ? Math.round(u.min * 100) : null;
     inds.set(ticker, row);
-    ativos.push({ ticker, tipo: 'tesouro', nome: `${u.tipo}${u.venc ? ' ' + u.venc.split('-').reverse().join('/') : ''}`, setor: classe, segmento: classe });
+    ativos.push({ ticker, tipo: 'tesouro', nome: `${u.tipo}${u.venc ? ' ' + u.venc.split('-').reverse().join('/') : ''}`, setor: classe, segmento: classe, ativo: true });
     n += 1;
   }
   return n;
