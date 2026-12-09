@@ -1418,9 +1418,9 @@ tr.md-destaque > td { background: rgba(var(--rgb-ciano-forte), 0.08); }
 .inv-titulo { margin: 0; font-size: 17px; font-weight: 600; }
 .inv-x {
   width: 34px; height: 34px; border: 0; border-radius: 10px; background: transparent; cursor: pointer;
-  color: var(--texto-2); font-size: 24px; line-height: 1; transition: background 160ms, color 160ms, transform 260ms cubic-bezier(.3, 1.6, .5, 1);
+  color: var(--texto-2); font-size: 24px; line-height: 1;
 }
-.inv-x:hover { color: var(--texto); background: rgba(var(--rgb-ciano), .12); transform: rotate(90deg); }
+.inv-x:hover { color: var(--texto); background: rgba(var(--rgb-ciano), .12); }
 @media (prefers-reduced-motion: reduce) {
   .inv-fundo, .inv, .inv::before, .inv-fundo * { transition: none !important; animation: none !important; }
   .inv-fundo .inv { clip-path: none; transform: none; opacity: 1; }
