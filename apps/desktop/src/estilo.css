@@ -184,7 +184,7 @@ input { font: inherit; }
 
 .corpo { display: grid; grid-template-columns: minmax(0, 1fr) 400px; min-height: 0; }
 .principal { overflow-y: auto; padding: 36px 48px 0; }
-.principal-inner { max-width: 720px; min-height: 100%; margin: 0 auto; display: flex; flex-direction: column; }
+.principal-inner { min-height: 100%; margin: 0 auto; display: flex; flex-direction: column; }
 #vista-tarefas, #vista-memoria { padding-bottom: 60px; }
 .saudacao { display: flex; align-items: center; gap: 22px; margin-bottom: 28px; }
 .saudacao h2 { margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -0.01em; }
@@ -899,7 +899,6 @@ tr.md-destaque > td { background: rgba(var(--rgb-ciano-forte), 0.08); }
 }
 
 /* ---- finanças (painel) ---- */
-.principal:has(#vista-financas:not([hidden])) .principal-inner { max-width: 1120px; }
 .fn {
   display: flex; flex-direction: column; gap: 14px; min-width: 0;
   --fin-c1: #7fd8ff; --fin-c2: #5cf2d6; --fin-c3: #b58cff; --fin-c4: #ffc56b;
