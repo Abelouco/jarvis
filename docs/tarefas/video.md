@@ -1,6 +1,6 @@
 # Ficha: vídeo no chat (Fase 4 · etapa 9)
 
-Leia `CLAUDE.md` e `AGENTS.md` (Alfred) antes. Responda e comente em português do Brasil.
+Leia `CLAUDE.md` e `AGENTS.md` antes. Responda e comente em português do Brasil.
 
 ## Regras de sempre (não quebrar)
 1. Toque só nos arquivos listados abaixo e nos testes. Não mexa em `apps/mobile`.

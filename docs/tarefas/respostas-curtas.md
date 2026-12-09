@@ -1,6 +1,6 @@
 # Ficha: respostas curtas, diretas e eficientes (v0.2.23)
 
-Leia `CLAUDE.md` e `AGENTS.md` (Alfred) antes. Responda e comente em português do Brasil.
+Leia `CLAUDE.md` e `AGENTS.md` antes. Responda e comente em português do Brasil.
 
 ## Regras de sempre (não quebrar)
 1. Toque só nos arquivos listados abaixo e nos testes. Não mexa em `apps/`.
