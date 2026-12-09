@@ -21,6 +21,15 @@ if (execSync(`git tag -l v${versao}`).toString().trim()) {
   process.exit(1);
 }
 
+// Testes e tipos antes de subir a versão: com falha, nada é commitado nem enviado.
+try {
+  rodar('pnpm test');
+  rodar('pnpm --filter "@jarvis/desktop..." typecheck');
+} catch {
+  console.error('\nTestes ou tipos falharam. Release cancelada (nada foi alterado).');
+  process.exit(1);
+}
+
 const conf = 'apps/desktop/src-tauri/tauri.conf.json';
 const json = JSON.parse(readFileSync(conf, 'utf8'));
 json.version = versao;

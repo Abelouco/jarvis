@@ -33,6 +33,13 @@ jobs:
       - name: Instalar dependências (só o app do PC)
         run: pnpm install --frozen-lockfile --filter "@jarvis/desktop..."
 
+      # Se algum teste ou tipo falhar, o .exe não é gerado e o auto-update não recebe a versão.
+      - name: Testes
+        run: pnpm test
+
+      - name: Tipos (app do PC e pacotes que ele usa)
+        run: pnpm --filter "@jarvis/desktop..." typecheck
+
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
