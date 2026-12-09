@@ -5,6 +5,7 @@ import {
 } from '@jarvis/core';
 import { formatarCentavos } from './campoDinheiro';
 import { jarvis } from './jarvis';
+import { guiaCompra } from './guiaCompra';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const FAIXA = 'Conteúdo informativo, não é recomendação de investimento. O J.A.R.V.I.S. não tem registro na CVM e não executa ordens. A decisão é sua.';
@@ -48,9 +49,16 @@ function htmlDivisao(fatias: Fatia[]): string {
   return `<section class="inv-card"><h3>Divisão por classe</h3>${linhas}</section>`;
 }
 
-function htmlLista(titulo: string, itens: AtivoLista[], max: number): string {
+function htmlBotaoGuia(classe: AtivoCarteira['classe'], a: Pick<AtivoLista, 'ticker' | 'nome'>): string {
+  const rotulo = classe === 'tesouro' ? a.nome : a.ticker;
+  return `<button type="button" class="inv-guia-botao" data-inv="guia" data-classe="${classe}"
+    data-ticker="${esc(a.ticker)}" data-nome="${esc(a.nome)}" aria-haspopup="dialog"
+    aria-label="Como comprar? ${esc(rotulo)}">Como comprar?</button>`;
+}
+
+function htmlLista(titulo: string, itens: AtivoLista[], max: number, classe: AtivoCarteira['classe']): string {
   const corpo = itens.length
-    ? itens.map((a) => `<article class="inv-item"><header><b>${esc(a.ticker)}</b> ${esc(a.nome)} <span>${a.nota}/${max}</span></header>${htmlCriterios(a.criterios)}</article>`).join('')
+    ? itens.map((a) => `<article class="inv-item"><header><b>${esc(a.ticker)}</b> ${esc(a.nome)} <span>${a.nota}/${max}</span></header>${htmlCriterios(a.criterios)}${htmlBotaoGuia(classe, a)}</article>`).join('')
     : '<p class="inv-vazio">Nenhum ativo com nota 7 ou mais.</p>';
   return `<section class="inv-card"><h3>${esc(titulo)}</h3>${corpo}</section>`;
 }
@@ -80,6 +88,7 @@ function htmlAtivo(a: AtivoCarteira): string {
     ${linhas.join('')}
     <p class="inv-quanto"><span>${esc(a.prazo)}</span></p>
     <p class="inv-motivo">${esc(a.motivo)}</p>
+    ${htmlBotaoGuia(a.classe, a)}
     <details class="inv-crit"><summary>Critérios (${a.nota}/${a.max})</summary>${htmlCriterios(a.criterios)}</details>
   </article>`;
 }
@@ -116,7 +125,33 @@ export function ligarInvestimentos(raiz: HTMLElement): void {
     <div class="inv-faixa" role="note"><p>${esc(FAIXA)}</p><a href="${TERMOS}" target="_blank" rel="noreferrer">Termos de uso</a></div>
     <p class="inv-erro" hidden></p>
     <div class="inv-corpo"></div>`;
+  const guia = document.createElement('dialog');
+  guia.className = 'inv-guia';
+  guia.setAttribute('aria-label', 'Como comprar?');
+  painel.append(guia);
   fundo.append(painel);
+
+  function abrirGuia(el: HTMLElement) {
+    const { classe, ticker, nome } = el.dataset;
+    if ((classe !== 'acao' && classe !== 'fii' && classe !== 'tesouro') || !ticker || !nome || guia.open) return;
+    const dados = guiaCompra(classe, { ticker, nome });
+    const ativo = classe === 'tesouro' ? nome : `${ticker} · ${nome}`;
+    guia.innerHTML = `
+      <header class="inv-guia-topo">
+        <div><h3>Como comprar?</h3><p>${esc(ativo)}</p></div>
+        <button type="button" class="inv-x" data-guia-fechar aria-label="Fechar guia" autofocus>×</button>
+      </header>
+      <div class="inv-guia-corpo">
+        <p class="inv-guia-aviso" role="note">${esc(dados.aviso)}</p>
+        <ol>${dados.passos.map((p) => `<li><strong>${esc(p.titulo)}</strong><p>${esc(p.texto)}</p></li>`).join('')}</ol>
+        <p class="inv-guia-fonte"><a href="${esc(dados.fonte.url)}" target="_blank" rel="noopener noreferrer">${esc(dados.fonte.rotulo)}</a></p>
+      </div>`;
+    guia.showModal();
+  }
+
+  guia.addEventListener('click', (e) => {
+    if (e.target === guia || (e.target instanceof Element && e.target.closest('[data-guia-fechar]'))) guia.close();
+  });
   const corpo = painel.querySelector<HTMLElement>('.inv-corpo')!;
   const erroEl = painel.querySelector<HTMLParagraphElement>('.inv-erro')!;
   let aberta = false;
@@ -136,6 +171,7 @@ export function ligarInvestimentos(raiz: HTMLElement): void {
   function fechar() {
     if (!aberta) return;
     aberta = false;
+    if (guia.open) guia.close();
     refazendo = false;
     window.clearInterval(vigia);
     fundo.classList.remove('inv-aberto');
@@ -197,7 +233,7 @@ export function ligarInvestimentos(raiz: HTMLElement): void {
         <button type="button" class="inv-primario" data-inv="simular">Simular</button>
       </section>
       ${sim ? htmlDivisao(sim.divisao) : ''}
-      ${sim ? `<h3 class="inv-secao">Cumprem os critérios do método</h3>${htmlLista('Ações', sim.listas.acoes, 10)}${htmlLista('FIIs', sim.listas.fiis, 8)}${htmlLista('Tesouro', sim.listas.tesouro, 10)}${htmlRodape(sim.data_dados)}` : ''}
+      ${sim ? `<h3 class="inv-secao">Cumprem os critérios do método</h3>${htmlLista('Ações', sim.listas.acoes, 10, 'acao')}${htmlLista('FIIs', sim.listas.fiis, 8, 'fii')}${htmlLista('Tesouro', sim.listas.tesouro, 10, 'tesouro')}${htmlRodape(sim.data_dados)}` : ''}
       ${htmlMetodo()}`;
     ligarMascara(corpo.querySelector<HTMLInputElement>('.inv-ficticio'), valorDigitado);
   }
@@ -256,6 +292,7 @@ export function ligarInvestimentos(raiz: HTMLElement): void {
     if (!el) return;
     const acao = el.dataset.inv;
     if (acao === 'fechar') fechar();
+    else if (acao === 'guia') abrirGuia(el);
     else if (acao === 'anterior' && indice > 0) { indice -= 1; desenharQuestionario(); }
     else if (acao === 'refazer') {
       refazendo = true;
@@ -327,7 +364,7 @@ export function ligarInvestimentos(raiz: HTMLElement): void {
   });
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || !aberta || e.defaultPrevented) return;
-    if (document.querySelector('.md-fundo')) return;
+    if (guia.open || document.querySelector('.md-fundo')) return;
     e.preventDefault();
     fechar();
   });

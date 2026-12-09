@@ -1510,3 +1510,35 @@ tr.md-destaque > td { background: rgba(var(--rgb-ciano-forte), 0.08); }
   border: 1px solid rgba(var(--rgb-ciano), 0.2);
   color: var(--texto); border-radius: 8px; padding: 8px 10px;
 }
+
+/* Guia de compra: abre sobre a análise sem alterar a simulação. */
+.inv-guia-botao {
+  margin-top: 10px; padding: 7px 11px; border-radius: 8px; border: 1px solid var(--borda);
+  background: transparent; color: var(--ciano); font: inherit; font-weight: 600; cursor: pointer;
+}
+.inv-guia-botao:hover { border-color: var(--ciano); background: rgba(var(--rgb-ciano), .08); }
+.inv-guia-botao:focus-visible, .inv-guia :is(button, a):focus-visible { outline: 2px solid var(--ciano); outline-offset: 3px; }
+.inv-guia {
+  box-sizing: border-box; width: min(590px, calc(100vw - 24px)); max-height: calc(100dvh - 24px);
+  padding: 0; border-radius: 16px; border: 1px solid var(--borda);
+  background: var(--painel, rgb(var(--rgb-recesso))); color: var(--texto);
+  box-shadow: 0 22px 72px #0006; overflow: auto; overscroll-behavior: contain;
+}
+.inv-guia::backdrop { background: rgba(0, 0, 0, .55); }
+.inv-guia-topo {
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;
+  padding: 16px 20px; border-bottom: 1px solid var(--borda);
+}
+.inv-guia-topo h3 { margin: 0 0 4px; font-size: 18px; }
+.inv-guia-topo p { color: var(--texto-2); margin: 0; overflow-wrap: anywhere; }
+.inv-guia-topo .inv-x { flex: none; }
+.inv-guia-corpo { padding: 14px 20px 18px; line-height: 1.48; font-size: 14px; }
+.inv-guia-aviso {
+  margin: 0 0 12px; padding: 9px 12px; border-left: 3px solid var(--ciano);
+  background: rgba(var(--rgb-ciano), .08);
+}
+.inv-guia-corpo ol { padding-left: 22px; margin: 14px 0; }
+.inv-guia-corpo li + li { margin-top: 10px; }
+.inv-guia-corpo li p { color: var(--texto-2); margin: 2px 0 0; }
+.inv-guia-fonte { margin: 0; }
+.inv-guia-fonte a { color: var(--ciano); }

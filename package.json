@@ -10,7 +10,7 @@
     "desktop": "pnpm --filter @jarvis/desktop tauri dev",
     "typecheck": "pnpm -r typecheck",
     "release:pc": "node scripts/release-pc.mjs",
-    "test": "node --test packages/core/src/canais.test.ts packages/core/src/markdown.test.ts packages/core/src/conversas.test.ts packages/core/src/investimentos.test.ts supabase/functions/ia_conversar/regras.test.ts supabase/functions/ia_conversar/dono.test.ts supabase/functions/ia_conversar/chaves.test.ts supabase/functions/avisos_vigia/decisao.test.ts supabase/functions/ia_controlar/regras.test.ts scripts/mercado/atualizar.test.ts"
+    "test": "node --test apps/desktop/tests/guiaCompra.test.ts packages/core/src/canais.test.ts packages/core/src/markdown.test.ts packages/core/src/conversas.test.ts packages/core/src/investimentos.test.ts supabase/functions/ia_conversar/regras.test.ts supabase/functions/ia_conversar/dono.test.ts supabase/functions/ia_conversar/chaves.test.ts supabase/functions/avisos_vigia/decisao.test.ts supabase/functions/ia_controlar/regras.test.ts scripts/mercado/atualizar.test.ts"
   },
   "devDependencies": {
     "typescript": "~5.9.0"
