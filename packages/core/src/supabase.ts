@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { JarvisEvent } from './types';
+import { novoId } from './local';
 
 export const SUPABASE_URL = 'https://pmqxeikcnuywvcxkeoep.supabase.co';
 /** Chave publicável: feita para ficar no app; quem protege os dados é o RLS. */
@@ -23,7 +24,7 @@ export function criarCliente(storage?: ArmazenamentoSessao): SupabaseClient {
 /** Escuta a tabela `events` em tempo real (alimenta o sync e o cérebro). */
 export function ouvirEventos(sb: SupabaseClient, aoChegar: (e: JarvisEvent) => void) {
   return sb
-    .channel(`events-${crypto.randomUUID()}`)
+    .channel(`events-${novoId()}`)
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'events' }, (m) =>
       aoChegar(m.new as JarvisEvent),
     )

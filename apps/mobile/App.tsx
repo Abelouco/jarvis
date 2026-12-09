@@ -26,7 +26,8 @@ export default function App() {
 
   useEffect(() => {
     const ver = async () => setLogado(!!(await jarvis.auth.sessao()));
-    void jarvis.iniciar().then(ver);
+    // Falha no início (sync, Realtime) não pode prender a tela no carregando: segue para login ou painel.
+    void jarvis.iniciar().catch((e) => console.warn('iniciar falhou', e)).then(ver);
     // O núcleo mostra o que a IA está fazendo; cada evento real vira uma descarga
     // (verde = criado, vermelho = apagado, neutro = mudança ou pensamento).
     const a = jarvis.aoMudar(() => {

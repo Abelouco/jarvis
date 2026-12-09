@@ -5,6 +5,7 @@ import {
   aVencer, faturaDaCompra, mesDe, parcelar, resumoMes, saldoConta, somarMeses,
   type ContaFin, type FixaFin, type LancamentoFin,
 } from './financas';
+import { novoId } from './local';
 
 export type Lancamento = LancamentoFin & {
   installment_group: string | null;
@@ -134,7 +135,7 @@ export function criarFinancas(sb: SupabaseClient, hoje: () => string) {
       const contas = n.account_id ? await api.contas() : [];
       const cartao = contas.find((c) => c.id === n.account_id && c.kind === 'cartao') ?? null;
       const q = Math.max(1, Math.min(n.parcelas ?? 1, 72));
-      const grupo = q > 1 ? crypto.randomUUID() : null;
+      const grupo = q > 1 ? novoId() : null;
       for (const p of parcelar(n.amount_cents, q, n.occurred_on)) {
         const emAberto = !!cartao || n.paid === false || p.data > hoje();
         const { data, error } = await sb.from('fin_transactions').insert({

@@ -1210,7 +1210,7 @@ export function criarJarvis({ db, sessao, versaoApp }: OpcoesJarvis) {
 
   // Nome de canal Realtime repetido devolve o canal já assinado, e o `.on` depois do `subscribe` lança erro
   // (foi o que quebrou as abas na v0.2.0). Cada ouvinte ganha o próprio canal.
-  const canalUnico = (base: string) => `${base}-${crypto.randomUUID()}`;
+  const canalUnico = (base: string) => `${base}-${novoId()}`;
 
   // Computador (Fase 4 · etapa 7): o servidor grava o pedido; o PC executa e devolve o resultado.
   const criacoes = {
