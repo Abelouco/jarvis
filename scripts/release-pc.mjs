@@ -11,7 +11,7 @@ if (!/^\d+\.\d+\.\d+$/.test(versao)) {
   process.exit(1);
 }
 const rodar = (cmd) => execSync(cmd, { stdio: 'inherit' });
-if (execSync('git status --porcelain').toString().trim()) {
+if (execSync('git status --porcelain --untracked-files=no').toString().trim()) {
   console.error('Há mudanças não commitadas. Faça o commit antes da release.');
   process.exit(1);
 }
@@ -35,7 +35,7 @@ writeFileSync(lock, readFileSync(lock, 'utf8').replace(
 ));
 
 // Se a versão já era essa, não há o que commitar: segue direto para a tag.
-if (execSync('git status --porcelain').toString().trim()) {
+if (execSync('git status --porcelain --untracked-files=no').toString().trim()) {
   rodar(`git add ${conf} ${cargo} ${lock}`);
   rodar(`git commit -m "PC v${versao}"`);
 }

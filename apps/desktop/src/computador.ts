@@ -136,6 +136,7 @@ async function executar(cmd: PcComando): Promise<Record<string, unknown>> {
     const caminho = await invoke<string>('pc_salvar_criacao', {
       nome: String(args.nome ?? ''),
       base64: String(args.base64 ?? ''),
+      pasta: 'imagens',
     });
     const id = String(args.id ?? '');
     if (id && caminho) {
