@@ -1,108 +1,91 @@
 {
   "atualizado_em": "2026-12-08",
-  "nota": "Lista inicial de 2026-12-08 pelos nomes de maior presença no Ibovespa e pelos FIIs de maior liquidez histórica. Revisar no mês seguinte. CNPJ só onde a identificação da companhia é segura; o restante a CVM não casa, para não gravar o balanço da empresa errada.",
+  "nota": "Lista inicial de 2026-12-08 pelos nomes de maior presença no Ibovespa e pelos FIIs de maior liquidez histórica. Revisar no mês seguinte. O CNPJ não fica neste arquivo: a atualização casa o ticker com a CVM.",
   "acoes": [
     {
       "ticker": "PETR4",
       "nome": "Petrobras",
-      "setor": "Petróleo",
-      "cnpj": "33000167000101"
+      "setor": "Petróleo"
     },
     {
       "ticker": "VALE3",
       "nome": "Vale",
-      "setor": "Mineração",
-      "cnpj": "33592510000154"
+      "setor": "Mineração"
     },
     {
       "ticker": "ITUB4",
       "nome": "Itaú Unibanco",
-      "setor": "Bancos",
-      "cnpj": "60872504000123"
+      "setor": "Bancos"
     },
     {
       "ticker": "BBDC4",
       "nome": "Bradesco",
-      "setor": "Bancos",
-      "cnpj": "60746948000112"
+      "setor": "Bancos"
     },
     {
       "ticker": "BBAS3",
       "nome": "Banco do Brasil",
-      "setor": "Bancos",
-      "cnpj": "00000000000191"
+      "setor": "Bancos"
     },
     {
       "ticker": "ABEV3",
       "nome": "Ambev",
-      "setor": "Bebidas",
-      "cnpj": "07526557000100"
+      "setor": "Bebidas"
     },
     {
       "ticker": "WEGE3",
       "nome": "WEG",
-      "setor": "Bens industriais",
-      "cnpj": "84429695000111"
+      "setor": "Bens industriais"
     },
     {
       "ticker": "B3SA3",
       "nome": "B3",
-      "setor": "Financeiro",
-      "cnpj": "09346601000125"
+      "setor": "Financeiro"
     },
     {
       "ticker": "ITSA4",
       "nome": "Itaúsa",
-      "setor": "Financeiro",
-      "cnpj": "61532644000115"
+      "setor": "Financeiro"
     },
     {
       "ticker": "BBSE3",
       "nome": "BB Seguridade",
-      "setor": "Seguradoras",
-      "cnpj": "17344597000194"
+      "setor": "Seguradoras"
     },
     {
       "ticker": "SANB11",
       "nome": "Santander",
-      "setor": "Bancos",
-      "cnpj": "90400888000142"
+      "setor": "Bancos"
     },
     {
       "ticker": "BPAC11",
       "nome": "BTG Pactual",
-      "setor": "Bancos",
-      "cnpj": "30306294000145"
+      "setor": "Bancos"
     },
     {
       "ticker": "PRIO3",
       "nome": "PRIO",
-      "setor": "Petróleo",
-      "cnpj": "10629105000168"
+      "setor": "Petróleo"
     },
     {
       "ticker": "RENT3",
       "nome": "Localiza",
-      "setor": "Aluguel de veículos",
-      "cnpj": "16670085000155"
+      "setor": "Aluguel de veículos"
     },
     {
       "ticker": "SUZB3",
       "nome": "Suzano",
-      "setor": "Papel e celulose",
-      "cnpj": "16404287000155"
+      "setor": "Papel e celulose"
     },
     {
       "ticker": "RADL3",
       "nome": "Raia Drogasil",
-      "setor": "Varejo",
-      "cnpj": "61585865000151"
+      "setor": "Varejo"
     },
     {
       "ticker": "EQTL3",
       "nome": "Equatorial",
-      "setor": "Energia elétrica",
-      "cnpj": "03220438000173"
+      "setor": "Energia elétrica"
     },
     {
       "ticker": "RDOR3",
@@ -112,98 +95,82 @@
     {
       "ticker": "RAIL3",
       "nome": "Rumo",
-      "setor": "Logística",
-      "cnpj": "02387241000160"
+      "setor": "Logística"
     },
     {
       "ticker": "VBBR3",
       "nome": "Vibra",
-      "setor": "Petróleo",
-      "cnpj": "34274233000102"
+      "setor": "Petróleo"
     },
     {
       "ticker": "VIVT3",
       "nome": "Telefônica Brasil",
-      "setor": "Telecom",
-      "cnpj": "02558157000162"
+      "setor": "Telecom"
     },
     {
       "ticker": "ELET3",
       "nome": "Eletrobras",
-      "setor": "Energia elétrica",
-      "cnpj": "00001180000126"
+      "setor": "Energia elétrica"
     },
     {
       "ticker": "CMIG4",
       "nome": "Cemig",
-      "setor": "Energia elétrica",
-      "cnpj": "17155730000164"
+      "setor": "Energia elétrica"
     },
     {
       "ticker": "CPLE6",
       "nome": "Copel",
-      "setor": "Energia elétrica",
-      "cnpj": "76483817000120"
+      "setor": "Energia elétrica"
     },
     {
       "ticker": "CPFE3",
       "nome": "CPFL Energia",
-      "setor": "Energia elétrica",
-      "cnpj": "02429144000193"
+      "setor": "Energia elétrica"
     },
     {
       "ticker": "TIMS3",
       "nome": "TIM",
-      "setor": "Telecom",
-      "cnpj": "02421421000111"
+      "setor": "Telecom"
     },
     {
       "ticker": "JBSS3",
       "nome": "JBS",
-      "setor": "Alimentos",
-      "cnpj": "02916265000160"
+      "setor": "Alimentos"
     },
     {
       "ticker": "GGBR4",
       "nome": "Gerdau",
-      "setor": "Siderurgia",
-      "cnpj": "33611500000119"
+      "setor": "Siderurgia"
     },
     {
       "ticker": "CSNA3",
       "nome": "CSN",
-      "setor": "Siderurgia",
-      "cnpj": "33042730000104"
+      "setor": "Siderurgia"
     },
     {
       "ticker": "USIM5",
       "nome": "Usiminas",
-      "setor": "Siderurgia",
-      "cnpj": "60894730000105"
+      "setor": "Siderurgia"
     },
     {
       "ticker": "KLBN11",
       "nome": "Klabin",
-      "setor": "Papel e celulose",
-      "cnpj": "89637490000145"
+      "setor": "Papel e celulose"
     },
     {
       "ticker": "EMBR3",
       "nome": "Embraer",
-      "setor": "Bens industriais",
-      "cnpj": "07689002000189"
+      "setor": "Bens industriais"
     },
     {
       "ticker": "LREN3",
       "nome": "Lojas Renner",
-      "setor": "Varejo",
-      "cnpj": "92754738000162"
+      "setor": "Varejo"
     },
     {
       "ticker": "MGLU3",
       "nome": "Magazine Luiza",
-      "setor": "Varejo",
-      "cnpj": "47960950000121"
+      "setor": "Varejo"
     },
     {
       "ticker": "HAPV3",
@@ -213,170 +180,142 @@
     {
       "ticker": "FLRY3",
       "nome": "Fleury",
-      "setor": "Saúde",
-      "cnpj": "60840055000131"
+      "setor": "Saúde"
     },
     {
       "ticker": "TOTS3",
       "nome": "Totvs",
-      "setor": "Tecnologia",
-      "cnpj": "53113791000122"
+      "setor": "Tecnologia"
     },
     {
       "ticker": "LWSA3",
       "nome": "Locaweb",
-      "setor": "Tecnologia",
-      "cnpj": "02351877000152"
+      "setor": "Tecnologia"
     },
     {
       "ticker": "UGPA3",
       "nome": "Ultrapar",
-      "setor": "Energia",
-      "cnpj": "33256439000139"
+      "setor": "Energia"
     },
     {
       "ticker": "CSAN3",
       "nome": "Cosan",
-      "setor": "Energia",
-      "cnpj": "50746577000115"
+      "setor": "Energia"
     },
     {
       "ticker": "CCRO3",
       "nome": "Motiva",
-      "setor": "Transporte",
-      "cnpj": "02846056000197"
+      "setor": "Transporte"
     },
     {
       "ticker": "ENEV3",
       "nome": "Eneva",
-      "setor": "Energia elétrica",
-      "cnpj": "04423567000121"
+      "setor": "Energia elétrica"
     },
     {
       "ticker": "MULT3",
       "nome": "Multiplan",
-      "setor": "Shoppings",
-      "cnpj": "07816890000153"
+      "setor": "Shoppings"
     },
     {
       "ticker": "CYRE3",
       "nome": "Cyrela",
-      "setor": "Construção",
-      "cnpj": "73178600000118"
+      "setor": "Construção"
     },
     {
       "ticker": "MRVE3",
       "nome": "MRV",
-      "setor": "Construção",
-      "cnpj": "08343492000120"
+      "setor": "Construção"
     },
     {
       "ticker": "HYPE3",
       "nome": "Hypera",
-      "setor": "Saúde",
-      "cnpj": "02932074000191"
+      "setor": "Saúde"
     },
     {
       "ticker": "BRFS3",
       "nome": "BRF",
-      "setor": "Alimentos",
-      "cnpj": "01838723000127"
+      "setor": "Alimentos"
     },
     {
       "ticker": "MRFG3",
       "nome": "Marfrig",
-      "setor": "Alimentos",
-      "cnpj": "03853896000140"
+      "setor": "Alimentos"
     },
     {
       "ticker": "BEEF3",
       "nome": "Minerva",
-      "setor": "Alimentos",
-      "cnpj": "67620377000114"
+      "setor": "Alimentos"
     },
     {
       "ticker": "YDUQ3",
       "nome": "Yduqs",
-      "setor": "Educação",
-      "cnpj": "08807432000110"
+      "setor": "Educação"
     },
     {
       "ticker": "COGN3",
       "nome": "Cogna",
-      "setor": "Educação",
-      "cnpj": "02800026000140"
+      "setor": "Educação"
     },
     {
       "ticker": "IRBR3",
       "nome": "IRB Brasil",
-      "setor": "Seguradoras",
-      "cnpj": "33376989000191"
+      "setor": "Seguradoras"
     },
     {
       "ticker": "PSSA3",
       "nome": "Porto Seguro",
-      "setor": "Seguradoras",
-      "cnpj": "02149205000169"
+      "setor": "Seguradoras"
     },
     {
       "ticker": "CXSE3",
       "nome": "Caixa Seguridade",
-      "setor": "Seguradoras",
-      "cnpj": "22543331000100"
+      "setor": "Seguradoras"
     },
     {
       "ticker": "ALPA4",
       "nome": "Alpargatas",
-      "setor": "Consumo",
-      "cnpj": "61079117000105"
+      "setor": "Consumo"
     },
     {
       "ticker": "ARZZ3",
       "nome": "Arezzo",
-      "setor": "Consumo",
-      "cnpj": "16590234000176"
+      "setor": "Consumo"
     },
     {
       "ticker": "SOMA3",
       "nome": "Grupo Soma",
-      "setor": "Consumo",
-      "cnpj": "10285590000108"
+      "setor": "Consumo"
     },
     {
       "ticker": "CRFB3",
       "nome": "Carrefour Brasil",
-      "setor": "Varejo",
-      "cnpj": "45543915000181"
+      "setor": "Varejo"
     },
     {
       "ticker": "PCAR3",
       "nome": "GPA",
-      "setor": "Varejo",
-      "cnpj": "47508411000156"
+      "setor": "Varejo"
     },
     {
       "ticker": "AGRO3",
       "nome": "BrasilAgro",
-      "setor": "Agro",
-      "cnpj": "07524331000106"
+      "setor": "Agro"
     },
     {
       "ticker": "SLCE3",
       "nome": "SLC Agrícola",
-      "setor": "Agro",
-      "cnpj": "89096457000155"
+      "setor": "Agro"
     },
     {
       "ticker": "SMTO3",
       "nome": "São Martinho",
-      "setor": "Agro",
-      "cnpj": "51466860000156"
+      "setor": "Agro"
     },
     {
       "ticker": "PETZ3",
       "nome": "Petz",
-      "setor": "Varejo",
-      "cnpj": "18328118000109"
+      "setor": "Varejo"
     },
     {
       "ticker": "AZUL4",
@@ -391,20 +330,17 @@
     {
       "ticker": "ANIM3",
       "nome": "Ânima",
-      "setor": "Educação",
-      "cnpj": "09288252000132"
+      "setor": "Educação"
     },
     {
       "ticker": "QUAL3",
       "nome": "Qualicorp",
-      "setor": "Saúde",
-      "cnpj": "11992680000193"
+      "setor": "Saúde"
     },
     {
       "ticker": "IGTI11",
       "nome": "Iguatemi",
-      "setor": "Shoppings",
-      "cnpj": "51218147000193"
+      "setor": "Shoppings"
     },
     {
       "ticker": "BRAP4",
@@ -572,15 +508,13 @@
       "ticker": "MXRF11",
       "nome": "Maxi Renda",
       "setor": "Papel",
-      "tipo_fii": "papel",
-      "cnpj": "97521225000125"
+      "tipo_fii": "papel"
     },
     {
       "ticker": "KNCR11",
       "nome": "Kinea Rendimentos",
       "setor": "Papel",
-      "tipo_fii": "papel",
-      "cnpj": "16706958000132"
+      "tipo_fii": "papel"
     },
     {
       "ticker": "KNIP11",
@@ -694,36 +628,31 @@
       "ticker": "HGLG11",
       "nome": "CSHG Logística",
       "setor": "Logística",
-      "tipo_fii": "tijolo",
-      "cnpj": "11728688000147"
+      "tipo_fii": "tijolo"
     },
     {
       "ticker": "XPLG11",
       "nome": "XP Log",
       "setor": "Logística",
-      "tipo_fii": "tijolo",
-      "cnpj": "26502794000185"
+      "tipo_fii": "tijolo"
     },
     {
       "ticker": "BTLG11",
       "nome": "BTG Logístico",
       "setor": "Logística",
-      "tipo_fii": "tijolo",
-      "cnpj": "11839593000109"
+      "tipo_fii": "tijolo"
     },
     {
       "ticker": "VILG11",
       "nome": "Vinci Logística",
       "setor": "Logística",
-      "tipo_fii": "tijolo",
-      "cnpj": "24853044000122"
+      "tipo_fii": "tijolo"
     },
     {
       "ticker": "BRCO11",
       "nome": "Bresco Logística",
       "setor": "Logística",
-      "tipo_fii": "tijolo",
-      "cnpj": "20748515000181"
+      "tipo_fii": "tijolo"
     },
     {
       "ticker": "LVBI11",
@@ -747,15 +676,13 @@
       "ticker": "XPML11",
       "nome": "XP Malls",
       "setor": "Shoppings",
-      "tipo_fii": "tijolo",
-      "cnpj": "28757546000100"
+      "tipo_fii": "tijolo"
     },
     {
       "ticker": "VISC11",
       "nome": "Vinci Shopping",
       "setor": "Shoppings",
-      "tipo_fii": "tijolo",
-      "cnpj": "17554274000125"
+      "tipo_fii": "tijolo"
     },
     {
       "ticker": "MALL11",
@@ -779,8 +706,7 @@
       "ticker": "KNRI11",
       "nome": "Kinea Renda",
       "setor": "Lajes",
-      "tipo_fii": "tijolo",
-      "cnpj": "12005956000165"
+      "tipo_fii": "tijolo"
     },
     {
       "ticker": "HGRE11",

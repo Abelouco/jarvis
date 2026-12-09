@@ -1,6 +1,7 @@
 // Atualização diária do mercado. Roda na GitHub Action (Node 20).
 // Segredos só por variável de ambiente. O log imprime contagens, nunca chave.
 import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { unzipSync } from 'fflate';
 import {
   METODO, notaAcao, notaFii, notaTesouro,
@@ -281,6 +282,106 @@ function achar(row: Record<string, string>, ...nomes: string[]): string | undefi
   return undefined;
 }
 
+/** Coluna pelo nome citado, sem acento. Não troca por outra coluna parecida. */
+function citada(row: Record<string, string>, ...nomes: string[]): string | undefined {
+  for (const nome of nomes) {
+    if (Object.prototype.hasOwnProperty.call(row, nome) && row[nome]) return row[nome];
+  }
+  const chaves = Object.keys(row);
+  for (const nome of nomes) {
+    const achadas = chaves.filter((k) => k.endsWith(nome)).sort((a, b) => a.length - b.length);
+    for (const k of achadas) if (row[k]) return row[k];
+  }
+  return undefined;
+}
+
+function temCab(head: string[], nome: string): boolean {
+  return head.some((h) => h === nome || h.endsWith(nome));
+}
+
+export interface TickerCvm {
+  cnpj: string;
+  inicio: string | null;
+}
+
+/** Ticker da B3 → CNPJ e início da listagem. ON e PN da mesma empresa compartilham o CNPJ. */
+export function mapaTickerCnpj(csv: string): Map<string, TickerCvm> {
+  const melhor = new Map<string, { cnpj: string; inicio: string | null; fim: string; ref: string; versao: number }>();
+  for (const row of tabela(csv)) {
+    const ticker = (citada(row, 'codigo_negociacao') ?? '').trim().toUpperCase();
+    const cnpj = cnpjDe(citada(row, 'cnpj_companhia'));
+    if (!ticker || !cnpj) continue;
+    const cand = {
+      cnpj,
+      inicio: dataISO(citada(row, 'data_inicio_listagem')),
+      fim: (citada(row, 'data_fim_negociacao') ?? '').trim(),
+      ref: dataISO(citada(row, 'data_referencia')) ?? '',
+      versao: numero(citada(row, 'versao')) ?? 0,
+    };
+    const ja = melhor.get(ticker);
+    if (!ja) { melhor.set(ticker, cand); continue; }
+    const aberto = !cand.fim;
+    const jaAberto = !ja.fim;
+    const troca = aberto !== jaAberto
+      ? aberto
+      : (cand.inicio != null) !== (ja.inicio != null)
+        ? cand.inicio != null
+        : cand.ref !== ja.ref
+          ? cand.ref > ja.ref
+          : cand.versao > ja.versao;
+    if (troca) melhor.set(ticker, cand);
+  }
+  const saida = new Map<string, TickerCvm>();
+  for (const [ticker, c] of melhor) saida.set(ticker, { cnpj: c.cnpj, inicio: c.inicio });
+  return saida;
+}
+
+/** Preço ÷ (patrimônio ÷ ações). PL ≤ 0 ou ações faltando → null. */
+export function pvpAcao(preco: number, pl: number, acoes: number): number | null {
+  if (!(preco > 0) || !(pl > 0) || !(acoes > 0)) return null;
+  return preco / (pl / acoes);
+}
+
+/** Soma os 4 trimestres em valor absoluto e divide por preço × ações, em %. */
+export function dyAcao(preco: number, acoes: number, trimestres: number[]): number | null {
+  if (!(preco > 0) || !(acoes > 0) || trimestres.length !== 4) return null;
+  if (trimestres.some((v) => !Number.isFinite(v))) return null;
+  const soma = trimestres.reduce((s, v) => s + Math.abs(v), 0);
+  return (soma / (preco * acoes)) * 100;
+}
+
+export interface ClasseIsin {
+  isin: string;
+  pl: number | null;
+}
+
+/** Casa pelo prefixo BR + 4 letras. Duas classes: fica a de maior patrimônio. */
+export function casarIsin<T extends ClasseIsin>(ticker: string, isins: T[]): T | null {
+  const letras = ticker.toUpperCase().replace(/[^A-Z]/g, '');
+  if (letras.length < 4) return null;
+  const prefixo = `BR${letras.slice(0, 4)}`;
+  const casas = isins.filter((i) => i.isin.toUpperCase().startsWith(prefixo));
+  if (!casas.length) return null;
+  return casas.reduce((melhor, atual) => ((atual.pl ?? -Infinity) > (melhor.pl ?? -Infinity) ? atual : melhor));
+}
+
+/** Soma 12 meses de DY já em %. Menos de 12 → null. */
+export function dyFii(meses: number[]): number | null {
+  if (meses.length !== 12 || meses.some((n) => !Number.isFinite(n))) return null;
+  return Math.round(meses.reduce((s, n) => s + n, 0) * 10000) / 10000;
+}
+
+function anosEntre(inicio: string, hoje: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(inicio) || !/^\d{4}-\d{2}-\d{2}$/.test(hoje)) return null;
+  let n = Number(hoje.slice(0, 4)) - Number(inicio.slice(0, 4));
+  const mi = Number(inicio.slice(5, 7));
+  const di = Number(inicio.slice(8, 10));
+  const mh = Number(hoje.slice(5, 7));
+  const dh = Number(hoje.slice(8, 10));
+  if (mh < mi || (mh === mi && dh < di)) n -= 1;
+  return n >= 0 ? n : null;
+}
+
 async function tesouro(hoje: string, inds: Map<string, Ind>, ativos: { ticker: string; tipo: string; nome: string; setor: string; segmento: string | null }[]) {
   const urls = [
     'https://www.tesourotransparente.gov.br/ckan/dataset/df56aa42-484a-4a59-8184-7676580c81e3/resource/796d2059-14e9-44e3-80c9-2d9e30b405c1/download/PrecoTaxaTesouroDireto.csv',
@@ -456,23 +557,238 @@ function arquivosDemonstracao(zip: Record<string, Uint8Array>, qual: 'DRE' | 'BP
   return escolhidos.map((n) => zip[n]).filter((u): u is Uint8Array => !!u);
 }
 
-async function cvmFundamentos(hoje: string, porCnpj: Map<string, string>, fund: Map<string, Map<number, AnoFund>>) {
+interface ValorData {
+  data: string;
+  versao: number;
+  valor: number;
+}
+
+interface ContasPeriodo {
+  versao: number;
+  valores: Map<string, number>;
+}
+
+type FonteDfc = 'mi-con' | 'md-con' | 'mi-ind' | 'md-ind';
+
+interface Acervo {
+  arquivos: number;
+  plCon: Map<string, ValorData>;
+  plInd: Map<string, ValorData>;
+  acoes: Map<string, ValorData>;
+  div: Record<FonteDfc, Map<string, Map<string, ContasPeriodo>>>;
+  avisos: Set<string>;
+}
+
+function acervoVazio(): Acervo {
+  return {
+    arquivos: 0,
+    plCon: new Map(), plInd: new Map(), acoes: new Map(),
+    div: { 'mi-con': new Map(), 'md-con': new Map(), 'mi-ind': new Map(), 'md-ind': new Map() },
+    avisos: new Set(),
+  };
+}
+
+function arquivoZip(zip: Record<string, Uint8Array>, re: RegExp): Uint8Array | null {
+  const nome = Object.keys(zip).find((n) => re.test(n) && n.toLowerCase().endsWith('.csv'));
+  return nome ? zip[nome] ?? null : null;
+}
+
+function avisarCab(rows: Record<string, string>[], avisos: Set<string>, ...nomes: string[]) {
+  const head = Object.keys(rows[0] ?? {});
+  if (!head.length) return;
+  for (const nome of nomes) if (!temCab(head, nome)) avisos.add(nome);
+}
+
+function guardarValor(map: Map<string, ValorData>, chave: string, data: string, versao: number, valor: number) {
+  const ja = map.get(chave);
+  if (!ja || data > ja.data || (data === ja.data && versao >= ja.versao)) map.set(chave, { data, versao, valor });
+}
+
+function ordemUltima(row: Record<string, string>): boolean {
+  const ordem = norm(citada(row, 'ordem_exerc') ?? '');
+  return !ordem || (ordem.includes('ultimo') && !ordem.includes('penultimo'));
+}
+
+function lerPlZip(zip: Record<string, Uint8Array>, cnpjs: Set<string>, acervo: Acervo) {
+  const lados: ['con' | 'ind', Map<string, ValorData>][] = [['con', acervo.plCon], ['ind', acervo.plInd]];
+  for (const [lado, dest] of lados) {
+    const u8 = arquivoZip(zip, new RegExp(`bpp_${lado}_`, 'i'));
+    if (!u8) continue;
+    const rows = tabela(decodificar(u8));
+    avisarCab(rows, acervo.avisos, 'cnpj_cia', 'cd_conta', 'vl_conta', 'dt_fim_exerc');
+    for (const row of rows) {
+      const cnpj = cnpjDe(citada(row, 'cnpj_cia', 'cnpj_companhia'));
+      if (!cnpjs.has(cnpj) || !ordemUltima(row)) continue;
+      if ((citada(row, 'cd_conta') ?? '').trim() !== '2.03') continue;
+      const fim = dataISO(citada(row, 'dt_fim_exerc'));
+      const bruto = numero(citada(row, 'vl_conta'));
+      if (!fim || bruto == null) continue;
+      guardarValor(dest, cnpj, fim, numero(citada(row, 'versao')) ?? 0, bruto * escalaDe(row));
+    }
+  }
+}
+
+function lerDfcZip(zip: Record<string, Uint8Array>, cnpjs: Set<string>, acervo: Acervo) {
+  const fontes: [FonteDfc, RegExp][] = [
+    ['mi-con', /dfc_mi_con_/i],
+    ['md-con', /dfc_md_con_/i],
+    ['mi-ind', /dfc_mi_ind_/i],
+    ['md-ind', /dfc_md_ind_/i],
+  ];
+  for (const [fonte, re] of fontes) {
+    const u8 = arquivoZip(zip, re);
+    if (!u8) continue;
+    const rows = tabela(decodificar(u8));
+    avisarCab(rows, acervo.avisos, 'cnpj_cia', 'cd_conta', 'ds_conta', 'vl_conta', 'dt_ini_exerc', 'dt_fim_exerc');
+    const porCnpj = acervo.div[fonte];
+    for (const row of rows) {
+      const cnpj = cnpjDe(citada(row, 'cnpj_cia', 'cnpj_companhia'));
+      if (!cnpjs.has(cnpj) || !ordemUltima(row)) continue;
+      const cd = (citada(row, 'cd_conta') ?? '').trim();
+      // 6.03 é o caixa de financiamento. 6.02 (dividendos recebidos) não entra.
+      if (!cd.startsWith('6.03')) continue;
+      const desc = norm(citada(row, 'ds_conta') ?? '');
+      if (!desc.includes('dividendo') && !desc.includes('juros sobre capital')) continue;
+      const ini = dataISO(citada(row, 'dt_ini_exerc'));
+      const fim = dataISO(citada(row, 'dt_fim_exerc'));
+      const bruto = numero(citada(row, 'vl_conta'));
+      if (!ini || !fim || bruto == null) continue;
+      const versao = numero(citada(row, 'versao')) ?? 0;
+      let porPeriodo = porCnpj.get(cnpj);
+      if (!porPeriodo) { porPeriodo = new Map(); porCnpj.set(cnpj, porPeriodo); }
+      const chave = `${ini}|${fim}`;
+      let contas = porPeriodo.get(chave);
+      if (!contas || versao > contas.versao) {
+        contas = { versao, valores: new Map() };
+        porPeriodo.set(chave, contas);
+      }
+      if (versao === contas.versao) contas.valores.set(cd, bruto * escalaDe(row));
+    }
+  }
+}
+
+function lerCapitalZip(zip: Record<string, Uint8Array>, cnpjs: Set<string>, acervo: Acervo) {
+  const u8 = arquivoZip(zip, /composicao_capital_/i);
+  if (!u8) return;
+  const rows = tabela(decodificar(u8));
+  avisarCab(rows, acervo.avisos, 'cnpj_cia', 'qt_acao_total_cap_integr', 'qt_acao_total_tesouro');
+  const head = Object.keys(rows[0] ?? {});
+  if (!temCab(head, 'qt_acao_total_cap_integr') || !temCab(head, 'qt_acao_total_tesouro')) return;
+  for (const row of rows) {
+    const cnpj = cnpjDe(citada(row, 'cnpj_cia', 'cnpj_companhia'));
+    if (!cnpjs.has(cnpj)) continue;
+    const data = dataISO(citada(row, 'dt_refer'));
+    const total = numero(citada(row, 'qt_acao_total_cap_integr'));
+    if (!data || total == null) continue;
+    const tes = numero(citada(row, 'qt_acao_total_tesouro')) ?? 0;
+    const qtd = total - tes;
+    if (!(qtd > 0)) continue;
+    guardarValor(acervo.acoes, cnpj, data, numero(citada(row, 'versao')) ?? 0, qtd);
+  }
+}
+
+function somaFolhas(valores: Map<string, number>): number {
+  const cds = [...valores.keys()];
+  let s = 0;
+  for (const [cd, vl] of valores) {
+    if (cds.some((outro) => outro !== cd && outro.startsWith(`${cd}.`))) continue;
+    s += vl;
+  }
+  return s;
+}
+
+function fimTri(ano: number, tri: number): string {
+  return `${ano}-${['03-31', '06-30', '09-30', '12-31'][tri - 1]}`;
+}
+
+function iniTri(ano: number, tri: number): string {
+  return `${ano}-${['01-01', '04-01', '07-01', '10-01'][tri - 1]}`;
+}
+
+function valorPeriodo(porPeriodo: Map<string, ContasPeriodo>, ini: string, fim: string): number | null {
+  const c = porPeriodo.get(`${ini}|${fim}`);
+  return c ? somaFolhas(c.valores) : null;
+}
+
+function fluxoDoTrimestre(porPeriodo: Map<string, ContasPeriodo>, ano: number, tri: number): number | null {
+  const fim = fimTri(ano, tri);
+  const direto = valorPeriodo(porPeriodo, iniTri(ano, tri), fim);
+  if (direto != null) return direto;
+  const ytd = valorPeriodo(porPeriodo, `${ano}-01-01`, fim);
+  if (ytd == null) return null;
+  if (tri === 1) return ytd;
+  const prev = valorPeriodo(porPeriodo, `${ano}-01-01`, fimTri(ano, tri - 1));
+  if (prev == null) return null;
+  return ytd - prev;
+}
+
+function periodosDa(acervo: Acervo, cnpj: string): Map<string, ContasPeriodo> | undefined {
+  for (const fonte of ['mi-con', 'md-con', 'mi-ind', 'md-ind'] as FonteDfc[]) {
+    const m = acervo.div[fonte].get(cnpj);
+    if (m && m.size) return m;
+  }
+  return undefined;
+}
+
+function quatroTrimestres(porPeriodo: Map<string, ContasPeriodo>, hoje: string): number[] | null {
+  const anoHoje = Number(hoje.slice(0, 4));
+  const lista: { ano: number; tri: number; fim: string }[] = [];
+  for (let ano = anoHoje; ano >= anoHoje - 3; ano--) {
+    for (let tri = 4; tri >= 1; tri--) {
+      const fim = fimTri(ano, tri);
+      if (fim <= hoje) lista.push({ ano, tri, fim });
+    }
+  }
+  lista.sort((a, b) => (a.fim < b.fim ? 1 : a.fim > b.fim ? -1 : 0));
+  const idx = lista.findIndex((q) => fluxoDoTrimestre(porPeriodo, q.ano, q.tri) != null);
+  if (idx < 0) return null;
+  const escolhidos = lista.slice(idx, idx + 4);
+  if (escolhidos.length < 4) return null;
+  const vals = escolhidos.map((q) => fluxoDoTrimestre(porPeriodo, q.ano, q.tri));
+  if (vals.some((v) => v == null)) return null;
+  return vals as number[];
+}
+
+async function cvmFundamentos(hoje: string, porCnpj: Map<string, string>, fund: Map<string, Map<number, AnoFund>>): Promise<Acervo> {
   const ano = Number(hoje.slice(0, 4));
   const cnpjs = new Set(porCnpj.keys());
-  let arquivos = 0;
+  const acervo = acervoVazio();
   for (let y = ano; y >= ano - 5; y--) {
     const zip = await zipCvm(`https://dados.cvm.gov.br/dados/CIA_ABERTA/DOC/DFP/DADOS/dfp_cia_aberta_${y}.zip`);
     if (!zip) continue;
-    arquivos += 1;
+    acervo.arquivos += 1;
     lerDemonstracoes(zip, cnpjs, fund, true);
+    lerPlZip(zip, cnpjs, acervo);
+    lerDfcZip(zip, cnpjs, acervo);
   }
   for (let y = ano; y >= ano - 1; y--) {
     const zip = await zipCvm(`https://dados.cvm.gov.br/dados/CIA_ABERTA/DOC/ITR/DADOS/itr_cia_aberta_${y}.zip`);
     if (!zip) continue;
-    arquivos += 1;
+    acervo.arquivos += 1;
     lerDemonstracoes(zip, cnpjs, fund, false);
+    lerPlZip(zip, cnpjs, acervo);
+    lerDfcZip(zip, cnpjs, acervo);
+    lerCapitalZip(zip, cnpjs, acervo);
   }
-  return arquivos;
+  return acervo;
+}
+
+function aplicarPrecoCvm(hoje: string, itens: ItemUni[], acervo: Acervo, inds: Map<string, Ind>) {
+  for (const item of itens) {
+    const cnpj = cnpjDe(item.cnpj);
+    if (!cnpj) continue;
+    const row = inds.get(item.ticker) ?? indVazio(item.ticker, hoje);
+    const preco = row.preco_cents != null ? row.preco_cents / 100 : null;
+    const qtd = acervo.acoes.get(cnpj)?.valor ?? null;
+    const pl = (acervo.plCon.get(cnpj) ?? acervo.plInd.get(cnpj))?.valor ?? null;
+    if (row.pvp == null && preco != null && pl != null && qtd != null) row.pvp = pvpAcao(preco, pl, qtd);
+    if (row.dy == null && preco != null && qtd != null) {
+      const periodos = periodosDa(acervo, cnpj);
+      const tris = periodos ? quatroTrimestres(periodos, hoje) : null;
+      if (tris) row.dy = dyAcao(preco, qtd, tris);
+    }
+    inds.set(item.ticker, row);
+  }
 }
 
 function lerDemonstracoes(zip: Record<string, Uint8Array>, cnpjs: Set<string>, fund: Map<string, Map<number, AnoFund>>, anual: boolean) {
@@ -547,76 +863,140 @@ function aplicarFundamentos(hoje: string, itens: ItemUni[], fund: Map<string, Ma
   }
 }
 
-interface FiiAcum {
+interface ClasseFii {
+  isin: string;
+  cnpj: string;
+  inicio: string | null;
   pl: number | null;
-  cotistas: number | null;
-  meses: Map<string, number>;
-  imoveis: number | null;
-  calote: boolean | null;
-  data: string;
 }
 
-async function cvmFiis(hoje: string, itens: ItemUni[], inds: Map<string, Ind>) {
-  const porCnpj = new Map<string, ItemUni>();
-  for (const item of itens) {
-    const c = cnpjDe(item.cnpj);
-    if (c) porCnpj.set(c, item);
+interface ComplFii {
+  data: string;
+  versao: number;
+  pl: number | null;
+  cotistas: number | null;
+  vp: number | null;
+  meses: Map<string, { versao: number; dy: number | null }>;
+}
+
+/** A CVM grava o rendimento do mês como fração (0,01 = 1%). O critério compara em %. */
+function dyMesEmPercent(raw: number | null): number | null {
+  if (raw == null || !Number.isFinite(raw) || Math.abs(raw) > 1) return null;
+  return raw * 100;
+}
+
+function janela12(ultimoMes: string): string[] {
+  const y = Number(ultimoMes.slice(0, 4));
+  const m = Number(ultimoMes.slice(5, 7));
+  const out: string[] = [];
+  for (let i = 11; i >= 0; i--) {
+    const dt = new Date(Date.UTC(y, m - 1 - i, 1));
+    out.push(`${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`);
   }
-  if (!porCnpj.size) return 0;
-  const acum = new Map<string, FiiAcum>();
+  return out;
+}
+
+function lerGeralFii(zip: Record<string, Uint8Array>, classes: Map<string, { cnpj: string; inicio: string | null; data: string }>, avisos: Set<string>) {
+  const u8 = arquivoZip(zip, /_geral_/i);
+  if (!u8) return;
+  const rows = tabela(decodificar(u8));
+  avisarCab(rows, avisos, 'codigo_isin', 'cnpj_fundo_classe', 'data_funcionamento');
+  for (const row of rows) {
+    const isin = (citada(row, 'codigo_isin', 'isin') ?? '').trim().toUpperCase();
+    const cnpj = cnpjDe(citada(row, 'cnpj_fundo_classe', 'cnpj_fundo'));
+    if (!isin || !cnpj) continue;
+    const data = dataISO(citada(row, 'data_referencia')) ?? '';
+    const ja = classes.get(isin);
+    if (ja && data < ja.data) continue;
+    classes.set(isin, { cnpj, inicio: dataISO(citada(row, 'data_funcionamento')), data });
+  }
+}
+
+function lerComplFii(zip: Record<string, Uint8Array>, compl: Map<string, ComplFii>, avisos: Set<string>) {
+  const u8 = arquivoZip(zip, /_complemento_/i);
+  if (!u8) return;
+  const rows = tabela(decodificar(u8));
+  avisarCab(rows, avisos, 'cnpj_fundo_classe', 'patrimonio_liquido', 'total_numero_cotistas', 'valor_patrimonial_cotas', 'dividend_yield_mes');
+  for (const row of rows) {
+    const cnpj = cnpjDe(citada(row, 'cnpj_fundo_classe', 'cnpj_fundo'));
+    const data = dataISO(citada(row, 'data_referencia'));
+    if (!cnpj || !data) continue;
+    const versao = numero(citada(row, 'versao')) ?? 0;
+    let f = compl.get(cnpj);
+    if (!f) {
+      f = { data: '', versao: -1, pl: null, cotistas: null, vp: null, meses: new Map() };
+      compl.set(cnpj, f);
+    }
+    const mes = data.slice(0, 7);
+    const dy = dyMesEmPercent(numero(citada(row, 'dividend_yield_mes')));
+    const jaMes = f.meses.get(mes);
+    if (!jaMes || versao >= jaMes.versao) f.meses.set(mes, { versao, dy });
+    if (data > f.data || (data === f.data && versao >= f.versao)) {
+      f.data = data;
+      f.versao = versao;
+      const pl = numero(citada(row, 'patrimonio_liquido'));
+      const cot = numero(citada(row, 'total_numero_cotistas', 'numero_cotistas'));
+      const vp = numero(citada(row, 'valor_patrimonial_cotas'));
+      if (pl != null) f.pl = pl;
+      if (cot != null) f.cotistas = Math.round(cot);
+      if (vp != null) f.vp = vp;
+    }
+  }
+}
+
+async function cvmFiis(hoje: string, itens: ItemUni[], inds: Map<string, Ind>): Promise<{ arquivos: number; multi: number; avisos: Set<string> }> {
   const ano = Number(hoje.slice(0, 4));
+  const classes = new Map<string, { cnpj: string; inicio: string | null; data: string }>();
+  const compl = new Map<string, ComplFii>();
+  const avisos = new Set<string>();
   let arquivos = 0;
   for (const y of [ano - 1, ano]) {
     const zip = await zipCvm(`https://dados.cvm.gov.br/dados/FII/DOC/INF_MENSAL/DADOS/inf_mensal_fii_${y}.zip`);
     if (!zip) continue;
     arquivos += 1;
-    for (const [nome, u8] of Object.entries(zip)) {
-      if (!nome.toLowerCase().endsWith('.csv')) continue;
-      const rows = tabela(decodificar(u8));
-      const ehImovel = /imovel/i.test(nome);
-      for (const row of rows) {
-        const cnpj = cnpjDe(achar(row, 'cnpj_fundo_classe', 'cnpj_fundo', 'cnpj'));
-        const item = porCnpj.get(cnpj);
-        if (!item) continue;
-        const data = dataISO(achar(row, 'data_referencia', 'dt_refer', 'data_informacao')) ?? `${y}-01-01`;
-        let f = acum.get(item.ticker);
-        if (!f) { f = { pl: null, cotistas: null, meses: new Map(), imoveis: null, calote: null, data: '' }; acum.set(item.ticker, f); }
-        if (data >= f.data) {
-          if (data.slice(0, 7) !== f.data.slice(0, 7)) f.imoveis = null;
-          f.data = data;
-          const pl = numero(achar(row, 'patrimonio_liquido', 'patrimonio'));
-          const cot = numero(achar(row, 'quantidade_cotistas', 'cotistas'));
-          if (pl != null && !ehImovel) f.pl = Math.round(pl * 100);
-          if (cot != null) f.cotistas = Math.round(cot);
-          const inad = numero(achar(row, 'inadimplencia', 'percentual_inadimplencia'));
-          if (inad != null) f.calote = inad > 0;
-        }
-        const rend = numero(achar(row, 'rendimento', 'valor_rendimento', 'distribuicao', 'valor_distribuido'));
-        if (rend != null) f.meses.set(data.slice(0, 7), rend);
-        if (ehImovel && data.slice(0, 7) === f.data.slice(0, 7)) f.imoveis = (f.imoveis ?? 0) + 1;
+    lerGeralFii(zip, classes, avisos);
+    lerComplFii(zip, compl, avisos);
+  }
+  const lista: ClasseFii[] = [...classes.entries()].map(([isin, g]) => ({
+    isin, cnpj: g.cnpj, inicio: g.inicio, pl: compl.get(g.cnpj)?.pl ?? null,
+  }));
+  let multi = 0;
+  for (const item of itens) {
+    const letras = item.ticker.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
+    const casas = letras.length < 4 ? [] : lista.filter((c) => c.isin.startsWith(`BR${letras}`));
+    if (new Set(casas.map((c) => c.isin)).size > 1) multi += 1;
+    const escolhido = casarIsin(item.ticker, casas);
+    if (!escolhido) continue;
+    const f = compl.get(escolhido.cnpj);
+    const row = inds.get(item.ticker) ?? indVazio(item.ticker, hoje);
+    if (f?.pl != null) row.pl_cents = Math.round(f.pl * 100);
+    if (f?.cotistas != null) row.cotistas = f.cotistas;
+    if (escolhido.inicio) row.anos_existencia = anosEntre(escolhido.inicio, hoje);
+    const preco = row.preco_cents != null ? row.preco_cents / 100 : null;
+    if (row.pvp == null && preco != null && f?.vp != null && f.vp > 0) row.pvp = preco / f.vp;
+    // Imóveis e calote ficam null: esta etapa não procura outro arquivo.
+    if (f && f.data) {
+      const valores = janela12(f.data.slice(0, 7)).map((m) => f.meses.get(m)?.dy);
+      if (valores.every((v) => v != null)) {
+        const nums = valores as number[];
+        if (row.dy == null) row.dy = dyFii(nums);
+        row.rendimentos_12m = nums.every((v) => v > 0);
       }
     }
+    inds.set(item.ticker, row);
   }
-  const limite = somarAnos(hoje, -1).slice(0, 7);
-  for (const [ticker, f] of acum) {
-    const row = inds.get(ticker) ?? indVazio(ticker, hoje);
-    if (f.pl != null) row.pl_cents = f.pl;
-    if (f.cotistas != null) row.cotistas = f.cotistas;
-    if (f.calote != null) row.calote = f.calote;
-    if (f.imoveis != null) row.imoveis = f.imoveis;
-    const meses = [...f.meses.entries()].filter(([m]) => m >= limite && m <= hoje.slice(0, 7));
-    if (f.meses.size) row.rendimentos_12m = meses.length >= 12 && meses.every(([, v]) => v > 0);
-    inds.set(ticker, row);
-  }
-  return arquivos;
+  console.log(`${multi} FIIs com mais de um ISIN`);
+  return { arquivos, multi, avisos };
 }
 
-async function copiarAnterior(hoje: string, inds: Map<string, Ind>) {
+async function copiarAnterior(hoje: string, inds: Map<string, Ind>, cvmRodou: boolean) {
   const topo = await ler<{ data: string }[]>(`mercado_indicadores?select=data&data=lt.${hoje}&order=data.desc&limit=1`);
   const data = topo[0]?.data;
   if (!data) return;
   const rows = await ler<Ind[]>(`mercado_indicadores?select=*&data=eq.${data}`);
-  const campos = ['roe', 'margem', 'divida_ebitda', 'anos_lucro', 'crescimento_lucro', 'cotistas', 'pl_cents', 'anos_bolsa', 'anos_existencia', 'rendimentos_12m', 'imoveis', 'calote', 'tipo_fii'] as const;
+  // P/VP e DY recalculados no dia da CVM não voltam do dia anterior. Nos outros dias, a brapi não traz os dois.
+  const base = ['roe', 'margem', 'divida_ebitda', 'anos_lucro', 'crescimento_lucro', 'cotistas', 'pl_cents', 'anos_bolsa', 'anos_existencia', 'rendimentos_12m', 'tipo_fii'] as const;
+  const campos = cvmRodou ? base : [...base, 'pvp' as const, 'dy' as const];
   for (const ant of rows) {
     const row = inds.get(ant.ticker);
     if (!row) continue;
@@ -675,19 +1055,35 @@ async function main() {
   await gravar('mercado_macro', [{ data: hoje, ...mac }], 'data');
   const nTesouro = await tesouro(hoje, inds, ativos);
   const br = await brapi([...acoes, ...fiis], hoje, inds);
-  const porCnpj = new Map<string, string>();
-  for (const a of acoes) {
-    const c = cnpjDe(a.cnpj);
-    if (c) porCnpj.set(c, a.ticker);
-  }
   let cvmArquivos = 0;
+  let cvmRodou = false;
   if (ehSegundaSP() || process.env.CVM_FORCADA === '1') {
+    cvmRodou = true;
+    const mapa = await cnpjsDasAcoes(hoje, acoes.map((a) => a.ticker));
+    for (const a of acoes) {
+      const info = mapa.get(a.ticker);
+      if (!info) continue;
+      a.cnpj = info.cnpj;
+      const row = inds.get(a.ticker) ?? indVazio(a.ticker, hoje);
+      row.anos_bolsa = info.inicio ? anosEntre(info.inicio, hoje) : null;
+      inds.set(a.ticker, row);
+    }
+    console.log(`${mapa.size} ações com CNPJ`);
+    const porCnpj = new Map<string, string>();
+    for (const a of acoes) {
+      const c = cnpjDe(a.cnpj);
+      if (c) porCnpj.set(c, a.ticker);
+    }
     const fund = new Map<string, Map<number, AnoFund>>();
-    cvmArquivos += await cvmFundamentos(hoje, porCnpj, fund);
+    const acervo = await cvmFundamentos(hoje, porCnpj, fund);
+    cvmArquivos += acervo.arquivos;
     aplicarFundamentos(hoje, acoes, fund, inds);
-    cvmArquivos += await cvmFiis(hoje, fiis, inds);
+    aplicarPrecoCvm(hoje, acoes, acervo, inds);
+    const fii = await cvmFiis(hoje, fiis, inds);
+    cvmArquivos += fii.arquivos;
+    for (const nome of [...acervo.avisos, ...fii.avisos]) console.log(`coluna citada ausente: ${nome}`);
   }
-  try { await copiarAnterior(hoje, inds); } catch { /* primeiro dia, sem histórico */ }
+  try { await copiarAnterior(hoje, inds, cvmRodou); } catch { /* primeiro dia, sem histórico */ }
   await gravar('mercado_ativos', ativos, 'ticker');
   await gravar('mercado_indicadores', [...inds.values()], 'ticker,data');
   const mapaAtivos = new Map(ativos.map((a) => [a.ticker, { tipo: a.tipo, setor: a.setor }]));
@@ -696,8 +1092,36 @@ async function main() {
   console.log(`${nTesouro} títulos, ${cvmArquivos} arquivos da CVM, ${notas.length} notas, ${br.cotacoes} cotações, ${br.falhas} falhas`);
 }
 
-main().catch((e: unknown) => {
-  const msg = e instanceof Error ? e.message : 'falha';
-  console.error(msg.slice(0, 300));
-  process.exit(1);
-});
+async function cnpjsDasAcoes(hoje: string, tickers: string[]): Promise<Map<string, TickerCvm>> {
+  const ano = Number(hoje.slice(0, 4));
+  const quer = new Set(tickers);
+  const saida = new Map<string, TickerCvm>();
+  // O zip do ano só traz quem protocolou o FCA naquele ano. Anda para trás até casar ou 5 anos.
+  for (let y = ano; y >= ano - 5 && saida.size < quer.size; y--) {
+    const zip = await zipCvm(`https://dados.cvm.gov.br/dados/CIA_ABERTA/DOC/FCA/DADOS/fca_cia_aberta_${y}.zip`);
+    if (!zip) continue;
+    const u8 = arquivoZip(zip, /valor_mobiliario_/i);
+    if (!u8) continue;
+    const texto = decodificar(u8);
+    const head = (linhasCsv(texto)[0] ?? []).map((c) => cab(c));
+    for (const nome of ['codigo_negociacao', 'cnpj_companhia', 'data_inicio_listagem']) {
+      if (!temCab(head, nome)) console.log(`coluna citada ausente: ${nome}`);
+    }
+    const mapa = mapaTickerCnpj(texto);
+    for (const tk of quer) {
+      if (saida.has(tk)) continue;
+      const info = mapa.get(tk);
+      if (info) saida.set(tk, info);
+    }
+  }
+  return saida;
+}
+
+const entrada = process.argv[1] ? import.meta.url === pathToFileURL(process.argv[1]).href : false;
+if (entrada) {
+  main().catch((e: unknown) => {
+    const msg = e instanceof Error ? e.message : 'falha';
+    console.error(msg.slice(0, 300));
+    process.exit(1);
+  });
+}
