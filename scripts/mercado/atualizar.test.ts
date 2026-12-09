@@ -1,7 +1,7 @@
 // Rodar: node --test scripts/mercado/atualizar.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { casarIsin, dyAcao, dyFii, mapaTickerCnpj, pvpAcao } from './atualizar.ts';
+import { ajustarQtd, casarIsin, dyAcao, dyFii, mapaTickerCnpj, pvpAcao } from './atualizar.ts';
 
 test('mapaTickerCnpj: ON e PN da mesma empresa', () => {
   const csv = [
@@ -57,4 +57,14 @@ test('coluna ausente vira nulo', () => {
   assert.equal(mapa.get('ABCD3')?.cnpj, '11222333000181');
   assert.equal(mapa.get('ABCD3')?.inicio, null);
   assert.equal(mapa.get('ABCD4')?.inicio, null);
+});
+
+test('ajustarQtd: quantidade em milhares é corrigida; a normal fica como veio', () => {
+  // PL de 10 bilhões, preço 20: com 500 milhões de ações o VPA é 20 (normal).
+  assert.equal(ajustarQtd(500_000_000, 10_000_000_000, 20), 500_000_000);
+  // Os mesmos 500 milhões informados em milhares (500.000): VPA 20.000, 1.000× o preço → corrige.
+  assert.equal(ajustarQtd(500_000, 10_000_000_000, 20), 500_000_000);
+  // Sem PL ou sem preço: não mexe.
+  assert.equal(ajustarQtd(500_000, null, 20), 500_000);
+  assert.equal(ajustarQtd(0, 10, 20), null);
 });

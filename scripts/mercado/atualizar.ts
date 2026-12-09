@@ -214,24 +214,16 @@ async function macro(hoje: string): Promise<Record<string, number | null>> {
     }
   } catch { /* segue */ }
   try {
-    const r = await baixar(`https://olinda.bcb.gov.br/olinda/servico/Expectativas/versao/v1/odata/ExpectativasMercadoTop5Mensais?$top=80&$filter=${encodeURIComponent("Indicador eq 'Selic'")}&$orderby=Data%20desc&$format=json`);
+    // Selic esperada para o fim do ano daqui a ~12 meses (Focus anual, mediana mais recente).
+    // A versão anterior lia o Top5 mensal com a data no formato errado e pegava uma linha qualquer (deu 18%).
+    const mes = Number(hoje.slice(5, 7));
+    const anoRef = String(Number(hoje.slice(0, 4)) + (mes >= 7 ? 1 : 0));
+    const filtro = `Indicador eq 'Selic' and DataReferencia eq '${anoRef}'`;
+    const r = await baixar(`https://olinda.bcb.gov.br/olinda/servico/Expectativas/versao/v1/odata/ExpectativasMercadoAnuais?$top=1&$filter=${encodeURIComponent(filtro)}&$orderby=Data%20desc&$format=json`);
     if (r.ok) {
-      const j = await r.json() as { value?: { Data?: string; DataReferencia?: string; Mediana?: number }[] };
-      const rows = j.value ?? [];
-      const data = rows[0]?.Data;
-      const doDia = rows.filter((x) => x.Data === data);
-      const alvoAno = Number(hoje.slice(0, 4));
-      const alvoMes = Number(hoje.slice(5, 7)) + 12;
-      const alvo = `${alvoAno + Math.floor((alvoMes - 1) / 12)}-${String(((alvoMes - 1) % 12) + 1).padStart(2, '0')}`;
-      let melhor = doDia[0];
-      let dist = 99;
-      for (const row of doDia) {
-        const ref = String(row.DataReferencia ?? '');
-        const d = Math.abs((Number(ref.slice(0, 4)) * 12 + Number(ref.slice(5, 7))) - (Number(alvo.slice(0, 4)) * 12 + Number(alvo.slice(5, 7))));
-        if (Number.isFinite(d) && d < dist) { dist = d; melhor = row; }
-      }
-      const n = Number(melhor?.Mediana);
-      saida.selic_esperada = Number.isFinite(n) ? n : null;
+      const j = await r.json() as { value?: { Mediana?: number }[] };
+      const n = Number(j.value?.[0]?.Mediana);
+      saida.selic_esperada = Number.isFinite(n) && n > 2 && n < 30 ? n : null;
     }
   } catch { /* segue */ }
   return saida;
@@ -340,6 +332,17 @@ export function mapaTickerCnpj(csv: string): Map<string, TickerCvm> {
 export function pvpAcao(preco: number, pl: number, acoes: number): number | null {
   if (!(preco > 0) || !(pl > 0) || !(acoes > 0)) return null;
   return preco / (pl / acoes);
+}
+
+/**
+ * Algumas companhias informam a quantidade de ações em milhares na composição do capital.
+ * Sinal: o valor patrimonial por ação passa de 100 vezes o preço (nenhuma ação negocia assim).
+ * Nesse caso a quantidade é multiplicada por 1.000; sem PL ou preço, fica como veio.
+ */
+export function ajustarQtd(qtd: number | null, pl: number | null, preco: number | null): number | null {
+  if (qtd == null || !(qtd > 0)) return null;
+  if (pl == null || !(pl > 0) || preco == null || !(preco > 0)) return qtd;
+  return pl / qtd / preco > 100 ? qtd * 1000 : qtd;
 }
 
 /** Soma os 4 trimestres em valor absoluto e divide por preço × ações, em %. */
@@ -782,13 +785,15 @@ function aplicarPrecoCvm(hoje: string, itens: ItemUni[], acervo: Acervo, inds: M
     if (/11$/.test(item.ticker)) continue;
     const row = inds.get(item.ticker) ?? indVazio(item.ticker, hoje);
     const preco = row.preco_cents != null ? row.preco_cents / 100 : null;
-    const qtd = acervo.acoes.get(cnpj)?.valor ?? null;
     const pl = (acervo.plCon.get(cnpj) ?? acervo.plInd.get(cnpj))?.valor ?? null;
+    const qtd = ajustarQtd(acervo.acoes.get(cnpj)?.valor ?? null, pl, preco);
     if (row.pvp == null && preco != null && pl != null && qtd != null) row.pvp = pvpAcao(preco, pl, qtd);
     if (row.dy == null && preco != null && qtd != null) {
       const periodos = periodosDa(acervo, cnpj);
       const tris = periodos ? quatroTrimestres(periodos, hoje) : null;
       if (tris) row.dy = dyAcao(preco, qtd, tris);
+      // DY acima de 50% ao ano é erro de unidade na fonte, não rendimento: fica sem dado.
+      if (row.dy != null && row.dy > 50) row.dy = null;
     }
     inds.set(item.ticker, row);
   }
