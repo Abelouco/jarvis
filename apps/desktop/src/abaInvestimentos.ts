@@ -83,22 +83,26 @@ function htmlRodape(data: string | null): string {
 }
 
 export function ligarInvestimentos(raiz: HTMLElement): void {
-  const fn = raiz.querySelector<HTMLElement>('.fn');
-  if (!fn) return;
-  const caixa = fn;
+  if (!raiz.querySelector<HTMLElement>('.fn')) return;
+  // Popup: fundo desfocado no <body> (fora da aba, para nenhum transform da aba prender o position: fixed).
+  const fundo = document.createElement('div');
+  fundo.className = 'inv-fundo';
   const painel = document.createElement('section');
   painel.className = 'inv';
-  painel.hidden = true;
+  painel.setAttribute('role', 'dialog');
+  painel.setAttribute('aria-modal', 'true');
+  painel.setAttribute('aria-label', 'O que fazer?');
   painel.innerHTML = `
-    <header class="inv-topo"><button type="button" class="inv-voltar" data-inv="fechar">← Voltar</button></header>
+    <header class="inv-topo"><h2 class="inv-titulo">O que fazer?</h2><button type="button" class="inv-x" data-inv="fechar" aria-label="Fechar">×</button></header>
     <div class="inv-faixa" role="note"><p>${esc(FAIXA)}</p><a href="${TERMOS}" target="_blank" rel="noreferrer">Termos de uso</a></div>
     <p class="inv-erro" hidden></p>
     <div class="inv-corpo"></div>`;
-  caixa.append(painel);
+  fundo.append(painel);
   const corpo = painel.querySelector<HTMLElement>('.inv-corpo')!;
   const erroEl = painel.querySelector<HTMLParagraphElement>('.inv-erro')!;
-  let guardados: { el: HTMLElement; hidden: boolean }[] = [];
   let aberta = false;
+  let vigia = 0;
+  let saida = 0;
   let refazendo = false;
   let indice = 0;
   let respostas: Record<string, string> = {};
@@ -111,22 +115,39 @@ export function ligarInvestimentos(raiz: HTMLElement): void {
   };
 
   function fechar() {
+    if (!aberta) return;
     aberta = false;
     refazendo = false;
-    painel.hidden = true;
-    for (const g of guardados) g.el.hidden = g.hidden;
-    guardados = [];
+    window.clearInterval(vigia);
+    fundo.classList.remove('inv-aberto');
+    fundo.classList.add('inv-saindo');
+    const sumir = () => { fundo.classList.remove('inv-saindo'); fundo.remove(); };
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) sumir();
+    else saida = window.setTimeout(sumir, 420);
   }
+
+  // Clique no fundo (fora do popup) fecha.
+  fundo.addEventListener('click', (e) => { if (e.target === fundo) fechar(); });
 
   function abrir() {
     if (aberta) return;
     aberta = true;
-    guardados = Array.from(caixa.querySelectorAll<HTMLElement>(':scope > *'))
-      .filter((el) => el !== painel)
-      .map((el) => ({ el, hidden: el.hidden }));
-    for (const g of guardados) g.el.hidden = true;
-    painel.hidden = false;
-    raiz.scrollTop = 0;
+    window.clearTimeout(saida);
+    // A animação nasce do botão: o centro dele vira a origem do círculo que se abre.
+    const b = raiz.querySelector<HTMLElement>('.fn-oque')?.getBoundingClientRect();
+    fundo.classList.remove('inv-saindo', 'inv-aberto');
+    document.body.append(fundo);
+    painel.scrollTop = 0;
+    const p = painel.getBoundingClientRect();
+    const ox = b ? b.left + b.width / 2 : p.left + p.width / 2;
+    const oy = b ? b.top + b.height / 2 : p.top;
+    fundo.style.setProperty('--inv-cx', `${Math.round(ox - p.left)}px`);
+    fundo.style.setProperty('--inv-cy', `${Math.round(oy - p.top)}px`);
+    void fundo.offsetWidth;
+    fundo.classList.add('inv-aberto');
+    painel.querySelector<HTMLElement>('.inv-x')?.focus({ preventScroll: true });
+    // Trocou de aba com o popup aberto: fecha junto.
+    vigia = window.setInterval(() => { if (!raiz.isConnected) fechar(); }, 500);
     void carregar();
   }
 

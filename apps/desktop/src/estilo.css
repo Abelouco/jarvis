@@ -1360,9 +1360,71 @@ tr.md-destaque > td { background: rgba(var(--rgb-ciano-forte), 0.08); }
   border: 1px solid rgba(var(--rgb-ciano), 0.45);
 }
 .fn-oque:hover { color: var(--texto); border-color: rgba(var(--rgb-ciano-forte), 0.85); }
-.inv { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-.inv[hidden] { display: none; }
-.inv-topo { display: flex; align-items: center; }
+/* Popup "O que fazer?": nasce do botão (círculo que se abre a partir dele), com fundo desfocado,
+   leve giro 3D, brilho passando na borda e o conteúdo entrando em cascata. Fecha no caminho inverso. */
+.inv-fundo {
+  position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 24px;
+  background: rgba(var(--rgb-veu), 0); backdrop-filter: blur(0) saturate(1);
+  perspective: 1400px;
+  transition: background 380ms ease, backdrop-filter 380ms ease;
+}
+.inv-fundo.inv-aberto { background: rgba(var(--rgb-veu), .5); backdrop-filter: blur(10px) saturate(1.2); }
+.inv-fundo.inv-saindo { background: rgba(var(--rgb-veu), 0); backdrop-filter: blur(0) saturate(1); pointer-events: none; }
+.inv {
+  position: relative; display: flex; flex-direction: column; gap: 14px; min-width: 0;
+  width: min(880px, 100%); max-height: min(88vh, 920px); overflow: auto; overscroll-behavior: contain;
+  padding: 0 20px 20px;
+  background: rgba(var(--rgb-painel), .97); border: 1px solid rgba(var(--rgb-ciano), .35); border-radius: 18px;
+  box-shadow: 0 30px 80px rgba(var(--rgb-sombra), .5), 0 0 0 1px rgba(var(--rgb-ciano), .08), 0 0 40px rgba(var(--rgb-ciano), .12);
+  transform-origin: var(--inv-cx, 50%) var(--inv-cy, 0);
+  clip-path: circle(0 at var(--inv-cx, 50%) var(--inv-cy, 0));
+  opacity: 0; transform: translateY(18px) scale(.94) rotateX(8deg);
+  transition:
+    clip-path 620ms cubic-bezier(.7, 0, .2, 1),
+    transform 620ms cubic-bezier(.16, 1.3, .3, 1),
+    opacity 260ms ease;
+}
+/* --inv-cx/--inv-cy: centro do botão medido em relação ao popup (o círculo cresce a partir dele). */
+.inv-fundo.inv-aberto .inv { clip-path: circle(150% at var(--inv-cx, 50%) var(--inv-cy, 0)); opacity: 1; transform: none; }
+.inv-fundo.inv-saindo .inv {
+  opacity: 0; transform: translateY(10px) scale(.96) rotateX(-4deg);
+  transition: clip-path 380ms cubic-bezier(.7, 0, .84, 0), transform 380ms ease-in, opacity 300ms ease-in 80ms;
+}
+/* Brilho que atravessa a borda uma vez ao abrir. */
+.inv::before {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 5;
+  padding: 1px; background: linear-gradient(115deg, transparent 30%, rgba(var(--rgb-ciano-forte), .95) 50%, transparent 70%) 200% 0 / 250% 100% no-repeat;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude;
+}
+.inv-fundo.inv-aberto .inv::before { animation: inv-brilho 1100ms 280ms cubic-bezier(.4, 0, .2, 1) both; }
+@keyframes inv-brilho { from { background-position: 200% 0; } to { background-position: -120% 0; } }
+/* Conteúdo em cascata (também quando o corpo é redesenhado). */
+.inv-fundo.inv-aberto .inv-topo,
+.inv-fundo.inv-aberto .inv-faixa,
+.inv-fundo.inv-aberto .inv-corpo > * { animation: inv-subir 520ms cubic-bezier(.2, .8, .2, 1) both; }
+.inv-fundo.inv-aberto .inv-topo { animation-delay: 120ms; }
+.inv-fundo.inv-aberto .inv-faixa { animation-delay: 180ms; }
+.inv-fundo.inv-aberto .inv-corpo > :nth-child(1) { animation-delay: 240ms; }
+.inv-fundo.inv-aberto .inv-corpo > :nth-child(2) { animation-delay: 300ms; }
+.inv-fundo.inv-aberto .inv-corpo > :nth-child(3) { animation-delay: 360ms; }
+.inv-fundo.inv-aberto .inv-corpo > :nth-child(4) { animation-delay: 420ms; }
+.inv-fundo.inv-aberto .inv-corpo > :nth-child(n+5) { animation-delay: 480ms; }
+@keyframes inv-subir { from { opacity: 0; transform: translateY(14px); filter: blur(4px); } to { opacity: 1; transform: none; filter: none; } }
+.inv-topo {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  position: sticky; top: 0; z-index: 4; margin: 0 -20px; padding: 14px 12px 10px 20px;
+  background: rgba(var(--rgb-painel), .97);
+}
+.inv-titulo { margin: 0; font-size: 17px; font-weight: 600; }
+.inv-x {
+  width: 34px; height: 34px; border: 0; border-radius: 10px; background: transparent; cursor: pointer;
+  color: var(--texto-2); font-size: 24px; line-height: 1; transition: background 160ms, color 160ms, transform 260ms cubic-bezier(.3, 1.6, .5, 1);
+}
+.inv-x:hover { color: var(--texto); background: rgba(var(--rgb-ciano), .12); transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) {
+  .inv-fundo, .inv, .inv::before, .inv-fundo * { transition: none !important; animation: none !important; }
+  .inv-fundo .inv { clip-path: none; transform: none; opacity: 1; }
+}
 .inv-voltar, .inv-secundario, .inv-rodape button, .inv-perfil button {
   border: 1px solid rgba(var(--rgb-ciano), 0.45); background: transparent; color: var(--texto);
   border-radius: 10px; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer;
