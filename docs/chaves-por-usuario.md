@@ -36,3 +36,18 @@ Objetivo: cada conta do JARVIS usa a própria cota no Groq, no Tavily e no Gemin
 - Ler os termos do Groq e do Tavily sobre chave do usuário em app de terceiros.
 - Decidir, com o dono, como fica a cláusula de uso profissional do Gemini, que é opcional no JARVIS.
 - As permissões do Gmail (restritas) exigem auditoria CASA acima de 100 usuários. Isso independe desta ideia.
+
+## Decisão (2026-12-09)
+
+- **As 3 chaves são obrigatórias** para quem não é o dono: Groq, Gemini e Tavily. Assim o JARVIS funciona inteiro (rota rápida, raciocínio e pesquisa). Sem as 3, o chat fica bloqueado e o assistente abre.
+- Os termos do Tavily (§2 e §3.1) proíbem compartilhar a chave com terceiros. Isso confirma que a chave do dono nunca pode atender outra conta. Groq: o contrato não proíbe a chave do próprio usuário; o titular responde pela chave e não pode revendê-la.
+- **Caminho: opção A, o mais curto possível.** Um assistente com 3 passos. Em cada passo, "Abrir página" leva direto à tela de chaves do serviço; a pessoa clica em Copiar e volta ao JARVIS. Quando a janela recebe o foco, o JARVIS lê a área de transferência, reconhece de qual serviço é a chave (`gsk_` = Groq, `tvly-` = Tavily, o resto = Gemini), confere a chave sem gastar cota e marca ✓. Se não der para ler a área de transferência, há um campo para colar com Ctrl+V.
+- Conferência sem gastar cota: Groq `GET /openai/v1/models`, Gemini `GET /v1beta/models` (cabeçalho `x-goog-api-key`), Tavily `GET /usage`.
+- A troca de chave fica livre (sem a regra 2 do rascunho, para ser simples). Continua valendo: impressão SHA-256 única no sistema e cada troca registrada.
+- Criação de imagem (Cloudflare) continua só na conta do dono por enquanto.
+- Gemini na União Europeia, Reino Unido e Suíça: o assistente avisa que lá o grátis não vale e é preciso ativar o faturamento no Google (sem detectar o país).
+- Ficha: `docs/tarefas/chaves-por-usuario.md`.
+
+### Fica com o Claude
+- Conferir se o cadastro exige e-mail confirmado (regra 4).
+- Atualizar `PRIVACIDADE.md` e `TERMOS-DE-USO.md` (chaves do usuário no Vault, nunca mostradas de volta).
