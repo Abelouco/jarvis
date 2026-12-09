@@ -5,6 +5,7 @@ mod controle;
 mod pilotar;
 mod terminal;
 mod voz;
+mod voz_firme;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -36,6 +37,8 @@ pub fn run() {
             voz::voz_estado,
             voz::voz_instalar,
             voz::voz_falar,
+            voz::voz_falar_firme,
+            voz::voz_preparar_firme,
             controle::pc_abrir,
             controle::pc_midia,
             controle::pc_achar_arquivo,

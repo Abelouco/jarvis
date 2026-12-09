@@ -4,7 +4,7 @@ import './estilo.css';
 import { montarNucleo, type NucleoMontado } from './nucleo3d';
 import { ligarAtualizacao } from './atualizacao';
 import { ligarMenuCopiar } from './menuCopiar';
-import { calar, estadoVoz, falar, gravar, instalarVoz, type Gravacao } from './voz';
+import { calar, estadoVoz, falar, gravar, instalarVoz, prepararVoz, type Gravacao } from './voz';
 import { paraFala } from '@jarvis/core';
 import { invoke } from '@tauri-apps/api/core';
 import type { Shell } from '@jarvis/core';
@@ -287,7 +287,10 @@ async function montarPainel() {
       </div>
     </section>`;
 
-  $<HTMLButtonElement>('#sair').onclick = () => void jarvis.auth.sair();
+  $<HTMLButtonElement>('#sair').onclick = () => {
+    if (sessaoVoz) encerrarSessaoVoz();
+    void jarvis.auth.sair();
+  };
   $<HTMLButtonElement>('#chaves').onclick = () => void abrirChaves();
   void depoisDoLoginChaves();
 
@@ -355,6 +358,7 @@ async function montarPainel() {
       return;
     }
     if (!texto) return;
+    if (sessaoVoz) encerrarSessaoVoz();
     campoFala.value = '';
     // Se não deu para enviar (havia uma pergunta em aberto e ela falhou), o texto volta.
     void jarvis.chat.enviar(texto).then((ok) => {
@@ -464,11 +468,13 @@ async function montarPainel() {
   $<HTMLButtonElement>('#microfone').onclick = () => void alternarVoz();
   atualizarMicrofone();
   $<HTMLButtonElement>('#nova-conversa').onclick = () => {
+    if (sessaoVoz) encerrarSessaoVoz();
     jarvis.chat.novaConversa();
     campoFala.focus();
   };
   ligarConversas($<HTMLElement>('#vista-conversa'), {
     aoTrocar: () => {
+      if (sessaoVoz) encerrarSessaoVoz();
       assinaturaChat = '';
       qtdMensagensDesenhadas = -1;
       mensagensVistas = new Set();
@@ -495,6 +501,7 @@ async function montarPainel() {
   $<HTMLElement>('#abas').onclick = (e) => {
     const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-aba]');
     if (!b) return;
+    if (b.dataset.aba !== 'conversa' && sessaoVoz) encerrarSessaoVoz();
     aba = b.dataset.aba as Aba;
     try {
       localStorage.setItem('jarvis.aba', aba);
@@ -810,12 +817,14 @@ jarvis.aoMudar(() => {
 
 // ======================= voz =======================
 
-type ModoVoz = 'parado' | 'ouvindo' | 'transcrevendo';
+type ModoVoz = 'parado' | 'abrindo' | 'ouvindo' | 'transcrevendo';
 let modoVoz: ModoVoz = 'parado';
 let gravacao: Gravacao | null = null;
 /** Uma pergunta feita por voz está esperando resposta (a resposta será falada). */
 let aguardandoVoz = false;
 let falandoAgora = false;
+let sessaoVoz = false;
+let epocaVoz = 0;
 
 function avisoVoz(texto: string) {
   const el = document.querySelector<HTMLParagraphElement>('#erro-chat');
@@ -825,11 +834,10 @@ function avisoVoz(texto: string) {
 function atualizarMicrofone() {
   const b = document.querySelector<HTMLButtonElement>('#microfone');
   if (b) {
-    b.dataset.modo = falandoAgora ? 'falando' : modoVoz;
-    b.title = falandoAgora ? 'Parar de falar (Esc)'
-      : modoVoz === 'ouvindo' ? 'Terminar e enviar (Ctrl+Espaço)'
-        : modoVoz === 'transcrevendo' ? 'Entendendo o que você disse…'
-          : 'Falar (Ctrl+Espaço)';
+    b.dataset.modo = falandoAgora ? 'falando' : sessaoVoz && modoVoz === 'parado' ? 'aguardando' : modoVoz;
+    b.title = sessaoVoz ? 'Desativar modo voz' : 'Ativar modo voz';
+    b.setAttribute('aria-label', b.title);
+    b.setAttribute('aria-pressed', String(sessaoVoz));
   }
   nucleo?.definirEstado(estadoDoNucleo());
 }
@@ -845,7 +853,7 @@ async function oferecerVozNatural() {
   } catch {
     return;
   }
-  if (estado.instalada) return;
+  if (estado.firme || estado.instalada) return;
   const faixa = document.createElement('div');
   faixa.className = 'faixa-update faixa-voz';
   faixa.innerHTML = `<span>Voz natural do J.A.R.V.I.S. · download único de ~${Math.round(estado.total / 1e6)} MB</span>`
@@ -871,7 +879,6 @@ async function oferecerVozNatural() {
       clearInterval(relogio);
       texto.textContent = 'Voz instalada.';
       sim.hidden = true;
-      falar('Voz instalada, Senhor. Bem melhor assim.', () => nucleo?.pulsar(0.18));
       setTimeout(() => faixa.remove(), 3000);
     } catch (e) {
       clearInterval(relogio);
@@ -884,99 +891,137 @@ async function oferecerVozNatural() {
   document.body.appendChild(faixa);
 }
 
-async function alternarVoz() {
-  void oferecerVozNatural();
-  if (falandoAgora) {
-    calar();
-    falandoAgora = false;
-    atualizarMicrofone();
+function encerrarSessaoVoz() {
+  epocaVoz++;
+  sessaoVoz = false;
+  aguardandoVoz = false;
+  gravacao?.cancelar();
+  gravacao = null;
+  if (falandoAgora) calar();
+  falandoAgora = false;
+  modoVoz = 'parado';
+  atualizarMicrofone();
+}
+
+function chatDeVozVisivel() {
+  return tela === 'painel' && aba === 'conversa' && !document.hidden;
+}
+
+async function iniciarEscuta(automatica = false) {
+  if (!sessaoVoz || !chatDeVozVisivel() || modoVoz !== 'parado' || falandoAgora) return;
+  if (chatTravadoPorChaves()) {
+    encerrarSessaoVoz();
+    if (!automatica) void abrirChaves();
     return;
   }
-  if (modoVoz === 'ouvindo') return finalizarGravacao();
-  if (modoVoz === 'transcrevendo' || jarvis.chat.estado().pensando) return;
-  if (chatTravadoPorChaves()) { void abrirChaves(); return; }
+  const token = epocaVoz;
+  modoVoz = 'abrindo';
+  atualizarMicrofone();
   try {
-    avisoVoz('');
-    gravacao = await gravar({
-      // O núcleo pulsa com o volume da sua voz.
+    prepararVoz();
+    const g = await gravar({
       aoNivel: (n) => nucleo?.pulsar(n * 0.018),
-      aoTerminar: () => void finalizarGravacao(),
+      aoTerminar: () => { if (token === epocaVoz) void finalizarGravacao(); },
     });
+    if (token !== epocaVoz || !chatDeVozVisivel()) {
+      g.cancelar();
+      if (token === epocaVoz) encerrarSessaoVoz();
+      return;
+    }
+    gravacao = g;
     modoVoz = 'ouvindo';
   } catch (e) {
+    if (token !== epocaVoz) return;
+    encerrarSessaoVoz();
     avisoVoz(`Não consegui usar o microfone: ${e instanceof Error ? e.message : e}`);
   }
   atualizarMicrofone();
 }
 
+async function alternarVoz() {
+  if (sessaoVoz) return encerrarSessaoVoz();
+  if (!chatDeVozVisivel() || jarvis.chat.estado().pensando) return;
+  void oferecerVozNatural();
+  avisoVoz('');
+  sessaoVoz = true;
+  await iniciarEscuta();
+}
+
 async function finalizarGravacao() {
   if (modoVoz !== 'ouvindo' || !gravacao) return;
+  const token = epocaVoz;
   modoVoz = 'transcrevendo';
   atualizarMicrofone();
   const g = gravacao;
   gravacao = null;
   try {
     const audio = await g.parar();
+    if (token !== epocaVoz) return;
     if (!audio) {
-      avisoVoz('Não ouvi nada. Toque no microfone e fale.');
-      return;
+      modoVoz = 'parado';
+      return iniciarEscuta(true);
     }
     const texto = await jarvis.chat.transcrever(audio);
-    if (!texto) {
-      avisoVoz('Não entendi o que você disse. Tente de novo.');
+    if (token !== epocaVoz) return;
+    if (!chatDeVozVisivel()) {
+      encerrarSessaoVoz();
       return;
     }
-    if (chatTravadoPorChaves()) { void abrirChaves(); return; }
+    if (!texto) {
+      avisoVoz('Não entendi o que você disse. Pode repetir.');
+      modoVoz = 'parado';
+      return iniciarEscuta(true);
+    }
+    if (chatTravadoPorChaves()) {
+      encerrarSessaoVoz();
+      void abrirChaves();
+      return;
+    }
     aguardandoVoz = true;
-    void jarvis.chat.enviar(texto, { voz: true }).then((ok) => {
-      if (!ok) aguardandoVoz = false;
-    });
-  } catch (e) {
-    avisoVoz(e instanceof Error ? e.message : String(e));
-  } finally {
     modoVoz = 'parado';
     atualizarMicrofone();
+    const ok = await jarvis.chat.enviar(texto, { voz: true });
+    if (token === epocaVoz && (!ok || aguardandoVoz)) {
+      aguardandoVoz = false;
+      modoVoz = 'parado';
+      if (!ok) avisoVoz('Não consegui enviar a fala. Tente de novo.');
+      void iniciarEscuta(true);
+    }
+  } catch (e) {
+    if (token !== epocaVoz) return;
+    encerrarSessaoVoz();
+    avisoVoz(e instanceof Error ? e.message : String(e));
   }
 }
 
-/** Reserva quando o servidor não mandou o resumo: as primeiras frases. */
 function resumoLocal(texto: string): string {
-  const frases = texto.match(/[^.!?]+[.!?]+/g) ?? [texto];
-  return frases.slice(0, 4).join(' ').trim();
+  const frases = texto.match(/[^.!?]+(?:[.!?]+|$)/g) ?? [texto];
+  return frases.slice(0, 3).join(' ').trim();
 }
 
-// Resposta de uma pergunta feita por voz: lê em voz alta (sem Markdown, citações nem código).
 jarvis.chat.aoResponder((m, voz, fala) => {
-  if (!voz) return;
+  if (!voz || !aguardandoVoz || !sessaoVoz || !chatDeVozVisivel()) return;
+  const token = epocaVoz;
   aguardandoVoz = false;
   falandoAgora = true;
   atualizarMicrofone();
-  // Fala o resumo curto do servidor; sem ele, só o começo da resposta (o resto está na tela).
   falar(fala ?? resumoLocal(paraFala(m.content)), () => nucleo?.pulsar(0.18), () => {
+    if (token !== epocaVoz) return;
     falandoAgora = false;
     atualizarMicrofone();
+    void jarvis.chat.idAtual().then((id) => {
+      if (token !== epocaVoz) return;
+      if (id !== m.conversation_id) encerrarSessaoVoz();
+      else void iniciarEscuta(true);
+    }).catch(() => { if (token === epocaVoz) encerrarSessaoVoz(); });
   });
 });
 
-// Ctrl+Espaço: falar / terminar de falar. Esc: cala a voz ou cancela a gravação.
-addEventListener('keydown', (e) => {
-  if (tela !== 'painel') return;
-  if (e.ctrlKey && e.code === 'Space') {
-    e.preventDefault();
-    void alternarVoz();
-  } else if (e.key === 'Escape') {
-    if (falandoAgora) {
-      calar();
-      falandoAgora = false;
-      atualizarMicrofone();
-    } else if (modoVoz === 'ouvindo' && gravacao) {
-      gravacao.cancelar();
-      gravacao = null;
-      modoVoz = 'parado';
-      atualizarMicrofone();
-    }
-  }
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && sessaoVoz) encerrarSessaoVoz();
 });
+
+
 
 // O núcleo mostra o que a IA está fazendo (estado contínuo) e cada evento real vira uma descarga:
 // verde = algo criado, vermelho = algo apagado, neutro = mudança ou pensamento.
@@ -993,15 +1038,6 @@ jarvis.aoEvento((e) => {
   if (e.entity_type === 'assistant_lessons') void atualizarLicoes();
   if (e.entity_type === 'creations') { void desenharChat(); void desenharMemorias(); }
   if (e.entity_type?.startsWith('fin_')) recarregarFinancas?.();
-  // Pergunta feita por voz que vai precisar de pesquisa: avisa antes de sumir pesquisando.
-  if (e.kind === 'searching' && aguardandoVoz && !falandoAgora) {
-    falandoAgora = true;
-    atualizarMicrofone();
-    falar('Só um momento, Senhor...', () => nucleo?.pulsar(0.18), () => {
-      falandoAgora = false;
-      atualizarMicrofone();
-    });
-  }
   if (e.kind === 'deleted') nucleo?.pulsar(1, 'apagado');
   else if (e.kind === 'created' && e.entity_type !== 'messages' && e.entity_type !== 'conversations') nucleo?.pulsar(0.8, 'criado');
   else if (e.kind === 'thinking') nucleo?.pulsar(0.5);

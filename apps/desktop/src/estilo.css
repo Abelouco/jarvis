@@ -597,6 +597,7 @@ tr.md-destaque > td { background: rgba(var(--rgb-ciano-forte), 0.08); }
 .microfone svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 .microfone:hover { color: var(--ciano); border-color: var(--borda-forte); background: rgba(var(--rgb-ciano-forte), 0.08); }
 .microfone[data-modo='ouvindo'] { color: var(--texto-forte); border-color: #ff6b81; background: rgba(255, 107, 129, 0.22); animation: ouvindo 1.2s ease-in-out infinite; }
+.microfone[data-modo='aguardando'], .microfone[data-modo='abrindo'] { color: var(--ciano); border-color: var(--borda-forte); }
 .microfone[data-modo='transcrevendo'] { color: var(--ciano); border-color: var(--borda-forte); animation: piscar 0.9s infinite; }
 .microfone[data-modo='falando'] { color: var(--teal); border-color: rgba(92, 242, 214, 0.5); background: rgba(92, 242, 214, 0.1); }
 .microfone[data-modo='falando'] svg { display: none; }

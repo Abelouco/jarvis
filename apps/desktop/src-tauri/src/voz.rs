@@ -51,13 +51,13 @@ struct Piper {
 static PIPER: Mutex<Option<Piper>> = Mutex::new(None);
 
 #[cfg(windows)]
-fn sem_janela(c: &mut Command) -> &mut Command {
+pub(crate) fn sem_janela(c: &mut Command) -> &mut Command {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     c.creation_flags(CREATE_NO_WINDOW)
 }
 #[cfg(not(windows))]
-fn sem_janela(c: &mut Command) -> &mut Command {
+pub(crate) fn sem_janela(c: &mut Command) -> &mut Command {
     c
 }
 
@@ -89,6 +89,7 @@ fn instalada(p: &Path) -> bool {
 #[derive(Serialize)]
 pub struct EstadoVoz {
     instalada: bool,
+    firme: bool,
     baixando: bool,
     baixado: u64,
     total: u64,
@@ -111,6 +112,7 @@ pub fn voz_estado(app: tauri::AppHandle) -> EstadoVoz {
     }
     EstadoVoz {
         instalada: instalada(&p),
+        firme: super::voz_firme::disponivel(&p),
         baixando: BAIXANDO.load(Ordering::SeqCst),
         baixado: baixado.min(TOTAL_BYTES),
         total: TOTAL_BYTES,
@@ -267,5 +269,26 @@ pub async fn voz_falar(app: tauri::AppHandle, texto: String) -> Result<tauri::ip
     })
     .await
     .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+pub async fn voz_preparar_firme(app: tauri::AppHandle) -> Result<(), String> {
+    let p = pasta(&app);
+    tauri::async_runtime::spawn_blocking(move || super::voz_firme::executar(&p, None))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn voz_falar_firme(app: tauri::AppHandle, texto: String) -> Result<tauri::ipc::Response, String> {
+    let texto = texto.split_whitespace().collect::<Vec<_>>().join(" ");
+    let texto: String = texto.chars().filter(|c| !c.is_control()).take(1200).collect();
+    if texto.is_empty() { return Err("Texto vazio.".into()); }
+    let p = pasta(&app);
+    let bytes = tauri::async_runtime::spawn_blocking(move || super::voz_firme::executar(&p, Some(&texto)))
+        .await
+        .map_err(|e| e.to_string())??;
     Ok(tauri::ipc::Response::new(bytes))
 }

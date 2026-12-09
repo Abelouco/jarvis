@@ -1,6 +1,5 @@
-// Voz no PC: gravar o que o dono fala (para o Whisper transcrever) e ler respostas em voz alta.
-// Fala com a voz natural do Piper (neural, roda no PC, grátis; voz masculina pt-BR "faber",
-// não é clone de ninguém). Enquanto ela não está instalada, usa a voz do Windows.
+import { criarCadeiaMordomo, TIMBRE_MORDOMO } from './timbreMordomo';
+import { criarDetectorFala } from './detectorFala';
 import { invoke } from '@tauri-apps/api/core';
 
 
@@ -20,84 +19,102 @@ interface OpcoesGravar {
   aoTerminar?: () => void;
 }
 
-const SILENCIO_FIM_MS = 1600; // depois de começar a falar, esse tempo calado encerra
-const SEM_FALA_MS = 8000; // se não disser nada em 8 s, encerra
-const MAXIMO_MS = 60_000;
-
 export async function gravar({ aoNivel, aoTerminar }: OpcoesGravar = {}): Promise<Gravacao> {
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
   });
-  const tipo = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'].find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
-  const gravador = new MediaRecorder(stream, tipo ? { mimeType: tipo, audioBitsPerSecond: 32_000 } : undefined);
-  const partes: Blob[] = [];
-  gravador.ondataavailable = (e) => e.data.size && partes.push(e.data);
+  let ctx: AudioContext | null = null;
+  try {
+    const tipo = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'].find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
+    const novoGravador = () => {
+      const gravador = new MediaRecorder(stream, tipo ? { mimeType: tipo, audioBitsPerSecond: 32_000 } : undefined);
+      const partes: Blob[] = [];
+      gravador.ondataavailable = (e) => { if (e.data.size) partes.push(e.data); };
+      return { gravador, partes };
+    };
+    let { gravador, partes } = novoGravador();
+    let inicioBuffer = performance.now();
 
-  // Medidor de volume (para o núcleo e para saber quando a pessoa parou de falar).
-  const ctx = new AudioContext();
-  const fonte = ctx.createMediaStreamSource(stream);
-  const analisador = ctx.createAnalyser();
-  analisador.fftSize = 1024;
-  fonte.connect(analisador);
-  const amostras = new Float32Array(analisador.fftSize);
+    // Medidor de volume (para o núcleo e para saber quando a pessoa parou de falar).
+    const contexto = new AudioContext();
+    ctx = contexto;
+    const fonte = contexto.createMediaStreamSource(stream);
+    const analisador = contexto.createAnalyser();
+    analisador.fftSize = 1024;
+    fonte.connect(analisador);
+    const amostras = new Float32Array(analisador.fftSize);
 
-  const inicio = Date.now();
-  let falou = false;
-  let ultimoSom = Date.now();
-  let encerrado = false;
-  let quadro = 0;
+    const detector = criarDetectorFala();
+    let encerrado = false;
+    let quadro = 0;
 
-  const medir = () => {
-    if (encerrado) return;
-    analisador.getFloatTimeDomainData(amostras);
-    let soma = 0;
-    for (const v of amostras) soma += v * v;
-    const nivel = Math.min(1, Math.sqrt(soma / amostras.length) * 9);
-    aoNivel?.(nivel);
-    if (nivel > 0.12) {
-      falou = true;
-      ultimoSom = Date.now();
-    }
-    const agora = Date.now();
-    if ((falou && agora - ultimoSom > SILENCIO_FIM_MS) || (!falou && agora - inicio > SEM_FALA_MS) || agora - inicio > MAXIMO_MS) {
-      aoTerminar?.();
-      return;
-    }
-    quadro = requestAnimationFrame(medir);
-  };
-  quadro = requestAnimationFrame(medir);
-
-  gravador.start(250);
-
-  const encerrar = () => {
-    encerrado = true;
-    cancelAnimationFrame(quadro);
-    stream.getTracks().forEach((t) => t.stop());
-    void ctx.close();
-  };
-
-  return {
-    parar() {
-      return new Promise((resolver) => {
-        if (gravador.state === 'inactive') {
-          encerrar();
-          resolver(null);
-          return;
+    const medir = () => {
+      if (encerrado) return;
+      analisador.getFloatTimeDomainData(amostras);
+      let soma = 0;
+      for (const v of amostras) soma += v * v;
+      const nivel = Math.min(1, Math.sqrt(soma / amostras.length) * 9);
+      aoNivel?.(nivel);
+      const agora = performance.now();
+      if (detector.observar(agora, nivel) !== 'continuar' && aoTerminar) {
+        aoTerminar();
+        return;
+      }
+      // Silêncio entre turnos não encerra o modo voz nem cresce indefinidamente na memória.
+      // Cada trecho começa com seu próprio cabeçalho WebM e o microfone fica aberto.
+      if (!detector.falou() && nivel < 0.09 && agora - inicioBuffer >= 12_000) {
+        inicioBuffer = agora;
+        try {
+          const proximo = novoGravador();
+          proximo.gravador.start(250);
+          const anterior = gravador;
+          gravador = proximo.gravador;
+          partes = proximo.partes;
+          anterior.ondataavailable = null;
+          if (anterior.state !== 'inactive') anterior.stop();
+        } catch {
+          // Se o WebView não permitir sobreposição, mantém a captura anterior.
         }
-        gravador.onstop = () => {
-          encerrar();
-          const audio = new Blob(partes, { type: gravador.mimeType || 'audio/webm' });
-          resolver(falou && audio.size > 800 ? audio : null);
-        };
-        gravador.stop();
-      });
-    },
-    cancelar() {
-      gravador.onstop = null;
-      if (gravador.state !== 'inactive') gravador.stop();
-      encerrar();
-    },
-  };
+      }
+      quadro = requestAnimationFrame(medir);
+    };
+    gravador.start(250);
+    quadro = requestAnimationFrame(medir);
+
+    const encerrar = () => {
+      encerrado = true;
+      cancelAnimationFrame(quadro);
+      stream.getTracks().forEach((t) => t.stop());
+      void contexto.close().catch(() => {});
+    };
+
+    return {
+      parar() {
+        return new Promise((resolver) => {
+          if (gravador.state === 'inactive') {
+            encerrar();
+            resolver(null);
+            return;
+          }
+          gravador.onstop = () => {
+            encerrar();
+            const audio = new Blob(partes, { type: gravador.mimeType || 'audio/webm' });
+            resolver(detector.falou() && audio.size > 800 ? audio : null);
+          };
+          gravador.stop();
+        });
+      },
+      cancelar() {
+        gravador.onstop = null;
+        if (gravador.state !== 'inactive') gravador.stop();
+        encerrar();
+      },
+    };
+  } catch (erro) {
+    stream.getTracks().forEach((t) => t.stop());
+    if (ctx) void ctx.close().catch(() => {});
+    throw erro;
+  }
 }
 
 
@@ -105,6 +122,7 @@ export async function gravar({ aoNivel, aoTerminar }: OpcoesGravar = {}): Promis
 
 export interface EstadoVoz {
   instalada: boolean;
+  firme?: boolean;
   baixando: boolean;
   baixado: number;
   total: number;
@@ -120,6 +138,30 @@ export async function instalarVoz() {
 }
 
 let natural: boolean | null = null;
+let firme: boolean | null = null;
+let aquecimento: Promise<boolean> | null = null;
+
+async function temFirme(): Promise<boolean> {
+  if (firme === null) firme = (await estadoVoz().catch(() => null))?.firme === true;
+  return firme;
+}
+
+/** Pré-carrega o modelo local enquanto o dono está falando, sem esperar para ligar o microfone. */
+export function prepararVoz() {
+  try { audio(); } catch { /* o Windows ainda pode falar se Web Audio falhar */ }
+  if (aquecimento) return;
+  aquecimento = temFirme().then(async (tem) => {
+    if (!tem) return false;
+    try {
+      await invoke<void>('voz_preparar_firme');
+      return true;
+    } catch {
+      firme = false;
+      return false;
+    }
+  });
+}
+
 async function temVozNatural(): Promise<boolean> {
   if (natural === null) {
     try {
@@ -132,12 +174,13 @@ async function temVozNatural(): Promise<boolean> {
 }
 
 /** Frases agrupadas em trechos curtos: a primeira sai rápido e as próximas são geradas enquanto ela toca. */
-function emFrases(texto: string): string[] {
+function emFrases(texto: string, usarFirme: boolean): string[] {
+  if (usarFirme && texto.trim().length <= 100) return /[\p{L}\p{N}]/u.test(texto) ? [texto.trim()] : [];
   const frases = texto.match(/[^.!?;:]+[.!?;:]*\s*/g) ?? [texto];
   const out: string[] = [];
   let atual = '';
   for (const f of frases) {
-    const limite = out.length ? 220 : 90; // o primeiro trecho é menor, para começar a falar logo
+    const limite = out.length ? (usarFirme ? 120 : 220) : 90; // o primeiro trecho é menor, para começar a falar logo
     if ((atual + f).length > limite && atual) {
       out.push(atual.trim());
       atual = '';
@@ -148,10 +191,6 @@ function emFrases(texto: string): string[] {
   return out.filter((f) => /[\p{L}\p{N}]/u.test(f));
 }
 
-// Timbre do J.A.R.V.I.S.: um pouco mais grave (tocada ~5% abaixo, cerca de um semitom; o Piper
-// já gera ~8% mais rápida, então o ritmo fica natural) e um equalizador leve, mais encorpado.
-const TOM = 0.95;
-
 let ctx: AudioContext | null = null;
 let entrada: AudioNode | null = null;
 let analisador: AnalyserNode | null = null;
@@ -160,30 +199,18 @@ let fonteAtual: AudioBufferSourceNode | null = null;
 function audio(): AudioContext {
   if (!ctx) {
     ctx = new AudioContext();
-    const graves = ctx.createBiquadFilter();
-    graves.type = 'lowshelf';
-    graves.frequency.value = 180;
-    graves.gain.value = 3;
-    const presenca = ctx.createBiquadFilter();
-    presenca.type = 'peaking';
-    presenca.frequency.value = 3200;
-    presenca.Q.value = 0.9;
-    presenca.gain.value = 1.5;
-    const chiado = ctx.createBiquadFilter();
-    chiado.type = 'highshelf';
-    chiado.frequency.value = 8000;
-    chiado.gain.value = -3;
+    const cadeia = criarCadeiaMordomo(ctx);
     analisador = ctx.createAnalyser();
     analisador.fftSize = 512;
-    graves.connect(presenca).connect(chiado).connect(analisador).connect(ctx.destination);
-    entrada = graves;
+    cadeia.saida.connect(analisador).connect(ctx.destination);
+    entrada = cadeia.entrada;
   }
-  if (ctx.state === 'suspended') void ctx.resume();
+  if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
   return ctx;
 }
 
-async function sintetizar(frase: string): Promise<AudioBuffer> {
-  const bytes = await invoke<ArrayBuffer>('voz_falar', { texto: frase });
+async function sintetizar(frase: string, usarFirme: boolean): Promise<AudioBuffer> {
+  const bytes = await invoke<ArrayBuffer>(usarFirme ? 'voz_falar_firme' : 'voz_falar', { texto: frase });
   return audio().decodeAudioData(bytes);
 }
 
@@ -194,13 +221,14 @@ export function estaFalando() {
   return falando;
 }
 
-function tocar(buffer: AudioBuffer, aoPulso: (() => void) | undefined, minha: number): Promise<void> {
+function tocar(buffer: AudioBuffer, aoPulso: (() => void) | undefined, minha: number, usarFirme: boolean): Promise<void> {
   return new Promise((resolver) => {
     const c = audio();
     const fonte = c.createBufferSource();
     fonte.buffer = buffer;
-    fonte.playbackRate.value = TOM;
-    fonte.connect(entrada!);
+    // Firme sai do motor já equalizado, na velocidade exata da amostra aprovada.
+    fonte.playbackRate.value = usarFirme ? 1 : TIMBRE_MORDOMO.playbackRate;
+    fonte.connect(usarFirme ? analisador! : entrada!);
     fonteAtual = fonte;
     const amostras = new Float32Array(analisador!.fftSize);
     let ultimoPulso = 0;
@@ -233,38 +261,49 @@ function tocar(buffer: AudioBuffer, aoPulso: (() => void) | undefined, minha: nu
 export function falar(texto: string, aoPulso?: () => void, aoFim?: () => void) {
   calar();
   const minha = ++geracao;
-  const frases = emFrases(texto);
   const terminar = () => {
     if (minha !== geracao) return;
     falando = false;
     aoFim?.();
   };
-  if (!frases.length) {
-    aoFim?.();
-    return;
-  }
   falando = true;
   void (async () => {
-    if (!(await temVozNatural())) return falarWindows(frases, aoPulso, terminar, minha);
+    let usarFirme = await (aquecimento ?? temFirme());
+    const frases = emFrases(texto, usarFirme);
+    if (minha !== geracao) return;
+    if (!frases.length) return terminar();
+    if (!usarFirme && !(await temVozNatural())) return falarWindows(frases, aoPulso, terminar, minha);
+    if (minha !== geracao) return;
     let i = 0;
+    const sintetizarTrecho = async (frase: string) => {
+      try {
+        return { buffer: await sintetizar(frase, usarFirme), firme: usarFirme };
+      } catch (erro) {
+        if (!usarFirme || minha !== geracao) throw erro;
+        usarFirme = false;
+        firme = false;
+        aquecimento = Promise.resolve(false);
+        if (!(await temVozNatural()) || minha !== geracao) throw erro;
+        return { buffer: await sintetizar(frase, false), firme: false };
+      }
+    };
     try {
-      let proxima = sintetizar(frases[0]!);
+      let proxima = sintetizarTrecho(frases[0]!);
       for (; i < frases.length; i++) {
-        const buffer = await proxima;
+        const trecho = await proxima;
         if (minha !== geracao) return;
         if (i + 1 < frases.length) {
-          proxima = sintetizar(frases[i + 1]!);
-          proxima.catch(() => {}); // se for cancelada, o erro não importa
+          proxima = sintetizarTrecho(frases[i + 1]!);
+          proxima.catch(() => {}); // a sessão anterior pode ter sido cancelada
         }
-        await tocar(buffer, aoPulso, minha);
+        await tocar(trecho.buffer, aoPulso, minha, trecho.firme);
         if (minha !== geracao) return;
       }
       terminar();
-    } catch (e) {
-      console.warn('voz natural falhou, usando a do Windows', e);
+    } catch {
       if (minha === geracao) falarWindows(frases.slice(i), aoPulso, terminar, minha);
     }
-  })();
+  })().catch(terminar);
 }
 
 // ---- reserva: voz do Windows ----
@@ -293,7 +332,7 @@ function falarWindows(frases: string[], aoPulso: (() => void) | undefined, termi
     u.rate = 1.05;
     u.pitch = 0.95;
     u.onboundary = (e) => {
-      if (e.name === 'word') aoPulso?.();
+      if (minha === geracao && e.name === 'word') aoPulso?.();
     };
     if (i === frases.length - 1) {
       u.onend = terminar;
