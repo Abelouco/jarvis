@@ -1,6 +1,6 @@
 // Página "O que fazer?" por cima da aba Finanças. O modo vem do servidor.
 import {
-  CRITERIOS_LEIGO, PERGUNTAS, PRAZO_IPCA, PRAZO_ROTULO, erroHumano, hojeSP,
+  CRITERIOS_LEIGO, NOTA_BOA, PERGUNTAS, PRAZO_IPCA, PRAZO_ROTULO, erroHumano, hojeSP,
   type AnaliseCompleta, type AtivoCarteira, type AtivoLista, type Fatia, type HistoricoDia, type Perfil, type Simulacao,
 } from '@jarvis/core';
 import { formatarCentavos } from './campoDinheiro';
@@ -55,13 +55,32 @@ function htmlLista(titulo: string, itens: AtivoLista[], max: number): string {
   return `<section class="inv-card"><h3>${esc(titulo)}</h3>${corpo}</section>`;
 }
 
+function htmlSecao(titulo: string, itens: AtivoCarteira[]): string {
+  return `<h3 class="inv-secao">${esc(titulo)}</h3>${itens.map(htmlAtivo).join('')}`;
+}
+
 function htmlAtivo(a: AtivoCarteira): string {
-  const cotas = a.cotas != null && a.cotas > 0 ? `<span>${a.cotas} ${a.cotas === 1 ? 'cota' : 'cotas'}</span>` : '';
+  const selo = a.nota < NOTA_BOA ? '<span class="inv-selo">abaixo de 7</span>' : '';
+  const preco = a.classe === 'tesouro'
+    ? (a.minimo_cents != null ? `mínimo: ${formatarCentavos(a.minimo_cents, 'BRL')}` : 'mínimo: veja na sua corretora')
+    : `1 cota = ${formatarCentavos(a.preco_cents ?? 0, 'BRL')}`;
+  const linhas: string[] = [];
+  if (a.cotas != null && a.cotas > 0) {
+    const palavra = a.cotas === 1 ? 'cota' : 'cotas';
+    linhas.push(`<p class="inv-quanto">Cabe: ${a.cotas} ${palavra} · ${formatarCentavos(a.valor_cents, 'BRL')}</p>`);
+  } else if (a.classe === 'tesouro' && a.valor_cents > 0) {
+    linhas.push(`<p class="inv-quanto">Cabe: ${formatarCentavos(a.valor_cents, 'BRL')}</p>`);
+  }
+  if (a.falta_cents > 0) {
+    linhas.push(`<p class="inv-falta">Ainda não cabe: faltam ${formatarCentavos(a.falta_cents, 'BRL')}</p>`);
+  }
   return `<article class="inv-card inv-ativo">
-    <header><b>${esc(a.ticker)}</b> ${esc(a.nome)} <span>${a.nota}/${a.max}</span></header>
-    ${htmlCriterios(a.criterios)}
-    <p class="inv-quanto"><strong>${formatarCentavos(a.valor_cents, 'BRL')}</strong> ${cotas}<span>${esc(a.prazo)}</span></p>
+    <header><b>${esc(a.ticker)}</b> ${esc(a.nome)} <span>${a.nota}/${a.max}</span>${selo}</header>
+    <p class="inv-quanto">${esc(preco)}</p>
+    ${linhas.join('')}
+    <p class="inv-quanto"><span>${esc(a.prazo)}</span></p>
     <p class="inv-motivo">${esc(a.motivo)}</p>
+    <details class="inv-crit"><summary>Critérios (${a.nota}/${a.max})</summary>${htmlCriterios(a.criterios)}</details>
   </article>`;
 }
 
@@ -188,20 +207,18 @@ export function ligarInvestimentos(raiz: HTMLElement): void {
     const hist = dias.length
       ? dias.map((d) => `<li><span>${esc(dataCurta(d.dia))}/${d.dia.slice(0, 4)}</span><b>${formatarCentavos(d.base_cents, 'BRL')}</b></li>`).join('')
       : '<li>Nenhum dia gravado.</li>';
+    const daClasse = (c: AtivoCarteira['classe']) => analise.ativos.filter((a) => a.classe === c);
     corpo.innerHTML = `${perfilHtml()}
       <section class="inv-card"><h3>Base</h3>
         <ul class="inv-base">
-          <li><span>Saldo</span><b>${formatarCentavos(base.saldo, 'BRL')}</b></li>
-          <li><span>− a vencer em 30 dias</span><b>${formatarCentavos(base.a_vencer, 'BRL')}</b></li>
-          <li><span>− faturas</span><b>${formatarCentavos(base.faturas, 'BRL')}</b></li>
-          <li><span>− reserva que falta</span><b>${formatarCentavos(base.para_reserva, 'BRL')}</b></li>
-          <li class="inv-total"><span>Disponível</span><b>${formatarCentavos(base.disponivel, 'BRL')}</b></li>
+          <li><span>Saldo em contas</span><b>${formatarCentavos(base.saldo, 'BRL')}</b></li>
         </ul>
+        <p class="inv-falta">As possibilidades usam o saldo inteiro.</p>
       </section>
-      ${base.para_reserva > 0 ? `<section class="inv-card"><h3>Reserva</h3><p>${esc(analise.reserva_motivo ?? '')}</p></section>` : ''}
-      ${base.disponivel <= 0 ? '<p class="inv-aviso">Não há valor disponível depois das contas e da reserva.</p>' : ''}
       ${htmlDivisao(analise.divisao)}
-      ${analise.ativos.map(htmlAtivo).join('')}
+      ${htmlSecao('Tesouro Direto', daClasse('tesouro'))}
+      ${htmlSecao('FIIs', daClasse('fii'))}
+      ${htmlSecao('Ações', daClasse('acao'))}
       <footer class="inv-rodape"><span>${esc(textoDados(analise.data_dados))}</span><button type="button" data-inv="atualizar">Atualizar</button></footer>
       <details class="inv-hist"><summary>Histórico</summary><ul>${hist}</ul></details>`;
   }

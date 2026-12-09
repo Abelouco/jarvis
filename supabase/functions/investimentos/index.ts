@@ -4,16 +4,16 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { conversar } from '../ia_conversar/provedores.ts';
 import {
-  aVencer, dividaCartao, mesDe, saldoConta, serieMeses, somarMeses,
-  type ContaFin, type FixaFin, type LancamentoFin,
+  saldoConta,
+  type ContaFin, type LancamentoFin,
 } from '../ia_conversar/financas_regras.ts';
-import { hojeSP, somarDias } from '../ia_conversar/recorrencia.ts';
+import { hojeSP } from '../ia_conversar/recorrencia.ts';
 import {
-  METODO, PERGUNTAS, PRAZO_IPCA, PRAZO_ROTULO, PROIBIDAS,
-  escolher, disponivel, limparTexto, perfilDoQuestionario, reservaAlvo, simular,
-  textoIpcaNaSelic, textoPronto, textoReserva,
+  METODO, NOTA_BOA, PERGUNTAS, PRAZO_IPCA, PRAZO_ROTULO, PROIBIDAS,
+  limparTexto, perfilDoQuestionario, possibilidades, simular,
+  textoFalta, textoIpcaNaSelic, textoPronto,
   type AnaliseCompleta, type AtivoCarteira, type AtivoLista, type AtivoNota, type ClasseId,
-  type Criterio, type FatosMotivo, type Perfil,
+  type Criterio, type FatosMotivo, type Perfil, type Possibilidade,
 } from './regras.ts';
 
 const CORS = {
@@ -179,9 +179,9 @@ Deno.serve(async (req) => {
       const perfil = perfilRow.data?.perfil as Perfil | undefined;
       if (!perfil) return responder(400, { erro: 'sem_perfil' });
       const hoje = hojeSP();
-      const ja = await sb.from('invest_analyses').select('id, carteira').eq('dia', hoje).is('deleted_at', null).maybeSingle();
+      const ja = await sb.from('invest_analyses').select('id, carteira, metodo').eq('dia', hoje).is('deleted_at', null).maybeSingle();
       if (ja.error) return responder(500, { erro: 'falha' });
-      if (ja.data?.carteira && corpo.refazer !== true) return responder(200, ja.data.carteira);
+      if (ja.data?.carteira && ja.data.metodo === METODO && corpo.refazer !== true) return responder(200, ja.data.carteira);
 
       const base = await lerBase(sb, hoje);
       const mercado = await carregarMercado(sb);
@@ -191,43 +191,40 @@ Deno.serve(async (req) => {
       const notasFii = notasDaClasse(mercado, 'fii');
       const precos: Record<string, number> = {};
       for (const [ticker, ind] of mercado.inds) if ((ind.preco_cents ?? 0) > 0) precos[ticker] = ind.preco_cents ?? 0;
-      const acoesEsc = escolher(notasAcao, 'acao', valorDe('acao'), precos);
-      const fiisEsc = escolher(notasFii, 'fii', valorDe('fii'), precos);
+      const acoesEsc = possibilidades(notasAcao, 'acao', valorDe('acao'), precos);
+      const fiisEsc = possibilidades(notasFii, 'fii', valorDe('fii'), precos);
       const titulos = titulosDe(mercado);
-      const ipcas = titulos.filter((t) => t.classe === 'ipca' && t.nota >= 7)
-        .sort((a, b) => (a.vencimento ?? '9999').localeCompare(b.vencimento ?? '9999'));
-      const selics = titulos.filter((t) => t.classe === 'selic' && t.nota >= 7)
+      const ipcas = titulos.filter((t) => t.classe === 'ipca' && t.nota >= NOTA_BOA);
+      const prefixados = titulos.filter((t) => t.classe === 'prefixado' && t.nota >= NOTA_BOA);
+      const selics = titulos.filter((t) => t.classe === 'selic' && t.nota >= NOTA_BOA)
         .sort((a, b) => (a.vencimento ?? '9999').localeCompare(b.vencimento ?? '9999'));
       let selicValor = valorDe('selic') + acoesEsc.sobra_cents + fiisEsc.sobra_cents;
       const ipcaPlano = valorDe('ipca');
       let avisoIpca = false;
-      if (!ipcas.length && ipcaPlano > 0) {
-        selicValor += ipcaPlano;
-        avisoIpca = true;
+      const outros: { titulo: (typeof titulos)[number]; parte: number; prazo: string }[] = [];
+      if (ipcas.length) {
+        const escolhidos = espalharTitulos(ipcas, 4);
+        const partes = partesIguais(ipcaPlano, escolhidos.length);
+        escolhidos.forEach((titulo, i) => outros.push({ titulo, parte: partes[i] ?? 0, prazo: prazoDoGrupo(i, escolhidos.length) }));
+      } else {
+        if (ipcaPlano > 0) {
+          selicValor += ipcaPlano;
+          avisoIpca = true;
+        }
+        const escolhidos = espalharTitulos(prefixados, 4);
+        escolhidos.forEach((titulo, i) => outros.push({ titulo, parte: 0, prazo: prazoDoGrupo(i, escolhidos.length) }));
       }
 
       const ativos: AtivoCarteira[] = [];
-      for (const a of acoesEsc.ativos) {
-        ativos.push(cardDe(a, 'acao', 'Ações', PRAZO_ROTULO.longo, 10, a.valor_cents, a.cotas));
-      }
-      for (const a of fiisEsc.ativos) {
-        ativos.push(cardDe(a, 'fii', 'FIIs', PRAZO_ROTULO.medio, 8, a.valor_cents, a.cotas));
-      }
       const selic = selics[0];
-      if (selic && selicValor > 0) {
-        ativos.push(cardTitulo(selic, selicValor, PRAZO_ROTULO.curto, avisoIpca ? textoIpcaNaSelic() : null));
+      if (selic) {
+        ativos.push(cardTitulo(selic, selicValor, PRAZO_ROTULO.curto, avisoIpca ? textoIpcaNaSelic() : null, mercado.inds.get(selic.ticker)));
       }
-      if (ipcas.length && ipcaPlano > 0) {
-        const perto = ipcas[0]!;
-        const longe = ipcas[ipcas.length - 1]!;
-        if (perto.ticker === longe.ticker) {
-          ativos.push(cardTitulo(perto, ipcaPlano, PRAZO_IPCA, null));
-        } else {
-          const metade = Math.floor(ipcaPlano / 2);
-          ativos.push(cardTitulo(perto, metade, PRAZO_ROTULO.medio, null));
-          ativos.push(cardTitulo(longe, ipcaPlano - metade, PRAZO_ROTULO.longo, null));
-        }
+      for (const item of outros) {
+        ativos.push(cardTitulo(item.titulo, item.parte, item.prazo, null, mercado.inds.get(item.titulo.ticker)));
       }
+      for (const a of fiisEsc.ativos) ativos.push(cardDe(a, 'fii', 'FIIs', PRAZO_ROTULO.medio, 8));
+      for (const a of acoesEsc.ativos) ativos.push(cardDe(a, 'acao', 'Ações', PRAZO_ROTULO.longo, 10));
 
       const anteriores = motivosAnteriores(ja.data?.carteira);
       if (!anteriores.size) {
@@ -250,6 +247,10 @@ Deno.serve(async (req) => {
         let motivo = base;
         const min = mercado.inds.get(ativo.ticker)?.valor_minimo_cents;
         if (min != null && min > 0) motivo = limparTexto(`${motivo} O mínimo informado na fonte deste dia é ${reais(min)}.`);
+        if (ativo.cotas === 0 && ativo.falta_cents > 0 && ativo.preco_cents != null) {
+          motivo = limparTexto(`${motivo} ${textoFalta(ativo.preco_cents, ativo.falta_cents)}`);
+        }
+        if (ativo.nota < NOTA_BOA) motivo = limparTexto(`${motivo} Nota abaixo de 7: entra para completar a lista de 5.`);
         if (extra) motivo = limparTexto(`${motivo} ${extra}`);
         ativo.motivo = motivo;
         Object.assign(ativo, { motivo_base: base, assinatura });
@@ -263,7 +264,7 @@ Deno.serve(async (req) => {
         base,
         divisao: fatias,
         ativos,
-        reserva_motivo: base.para_reserva > 0 ? textoReserva(base.para_reserva, base.reserva_alvo) : null,
+        metodo: METODO,
       };
       if (ja.data?.id) {
         const up = await sb.from('invest_analyses').update({
@@ -286,18 +287,65 @@ Deno.serve(async (req) => {
   }
 });
 
-function cardDe(a: AtivoNota & { valor_cents: number; cotas: number }, classe: string, setorClasse: string, prazo: string, max: number, valor: number, cotas: number): AtivoCarteira {
+function espalharTitulos<T extends { vencimento: string | null }>(lista: T[], quantos: number): T[] {
+  const ordenados = [...lista].sort((a, b) => (a.vencimento ?? '9999').localeCompare(b.vencimento ?? '9999'));
+  const unicos: T[] = [];
+  const anos = new Set<string>();
+  for (const t of ordenados) {
+    const ano = (t.vencimento ?? '9999').slice(0, 4);
+    if (anos.has(ano)) continue;
+    anos.add(ano);
+    unicos.push(t);
+  }
+  if (unicos.length <= quantos) return unicos;
+  const posicoes = new Set<number>();
+  for (let i = 0; i < quantos; i++) posicoes.add(Math.round((i * (unicos.length - 1)) / (quantos - 1)));
+  for (let i = 0; posicoes.size < quantos && i < unicos.length; i++) posicoes.add(i);
+  return [...posicoes].sort((a, b) => a - b).map((i) => unicos[i]!);
+}
+
+function partesIguais(valor: number, n: number): number[] {
+  if (n <= 0) return [];
+  const total = Math.max(0, Math.round(valor));
+  const cada = Math.floor(total / n);
+  const resto = total - cada * n;
+  return Array.from({ length: n }, (_, i) => cada + (i === 0 ? resto : 0));
+}
+
+function prazoDoGrupo(i: number, n: number): string {
+  if (n <= 1) return PRAZO_IPCA;
+  if (i === 0) return PRAZO_ROTULO.medio;
+  if (i === n - 1) return PRAZO_ROTULO.longo;
+  return PRAZO_IPCA;
+}
+
+function encaixeMinimo(parte: number, minimo: number | null): { valor_cents: number; falta_cents: number } {
+  if (minimo != null && parte < minimo) return { valor_cents: 0, falta_cents: minimo - parte };
+  return { valor_cents: parte, falta_cents: 0 };
+}
+
+function cardDe(a: Possibilidade, classe: 'acao' | 'fii', setorClasse: string, prazo: string, max: number): AtivoCarteira {
   return {
     ticker: a.ticker, nome: a.nome, classe, setor: a.setor || setorClasse,
-    nota: a.nota, max, criterios: a.criterios, valor_cents: valor, cotas, prazo, motivo: '',
+    nota: a.nota, max, criterios: a.criterios, valor_cents: a.valor_cents, cotas: a.cotas, prazo, motivo: '',
+    preco_cents: a.preco_cents, parte_cents: a.parte_cents, falta_cents: a.falta_cents, minimo_cents: null,
   };
 }
 
-function cardTitulo(t: { ticker: string; nome: string; setor: string; nota: number; criterios: Criterio[] }, valor: number, prazo: string, extra: string | null): AtivoCarteira {
+function cardTitulo(
+  t: { ticker: string; nome: string; setor: string; nota: number; criterios: Criterio[] },
+  parte: number,
+  prazo: string,
+  extra: string | null,
+  ind: IndRow | undefined,
+): AtivoCarteira {
+  const minimo = ind?.valor_minimo_cents ?? null;
+  const encaixe = encaixeMinimo(parte, minimo);
   return {
     ticker: t.ticker, nome: t.nome, classe: 'tesouro', setor: t.setor,
-    nota: t.nota, max: 10, criterios: t.criterios, valor_cents: valor, cotas: null, prazo,
-    motivo: extra ?? '',
+    nota: t.nota, max: 10, criterios: t.criterios,
+    valor_cents: encaixe.valor_cents, cotas: null, prazo, motivo: extra ?? '',
+    preco_cents: ind?.preco_cents ?? null, parte_cents: parte, falta_cents: encaixe.falta_cents, minimo_cents: minimo,
   };
 }
 
@@ -390,40 +438,22 @@ function titulosDe(m: Mercado) {
 }
 
 async function lerBase(sb: ReturnType<typeof createClient>, hoje: string) {
-  const [contasR, lancR, fixasR] = await Promise.all([
+  const [contasR, lancR] = await Promise.all([
     sb.from('fin_accounts').select('*').is('deleted_at', null),
     sb.from('fin_transactions').select('*').is('deleted_at', null).order('occurred_on', { ascending: false }).limit(8000),
-    sb.from('fin_recurring').select('*').is('deleted_at', null),
   ]);
   if (contasR.error) throw new Error(contasR.error.message);
   if (lancR.error) throw new Error(lancR.error.message);
-  if (fixasR.error) throw new Error(fixasR.error.message);
   const contas = ((contasR.data ?? []) as Record<string, unknown>[])
     .filter((c) => !c.archived && moedaBr(c.currency))
     .map(contaDe);
   const lancs = ((lancR.data ?? []) as Record<string, unknown>[]).filter((l) => moedaBr(l.currency)).map(lancDe);
-  const fixas = ((fixasR.data ?? []) as Record<string, unknown>[]).filter((f) => f.active !== false && moedaBr(f.currency)).map(fixaDe);
   let saldo = 0;
-  let faturas = 0;
   for (const c of contas) {
-    if (c.kind === 'cartao') faturas += dividaCartao(c, lancs);
-    else saldo += saldoConta(c, lancs, hoje);
+    if (c.kind === 'cartao') continue;
+    saldo += saldoConta(c, lancs, hoje);
   }
-  const ate = somarDias(hoje, 30);
-  // Compras no cartão já estão nas faturas: fora do "a vencer" para não descontar duas vezes.
-  const cartoes = new Set(contas.filter((c) => c.kind === 'cartao').map((c) => c.id));
-  const foraCartao = <T extends { account_id: string | null }>(x: T) => !x.account_id || !cartoes.has(x.account_id);
-  const aVencer30 = aVencer(lancs.filter(foraCartao), fixas.filter(foraCartao), hoje, ate).filter((i) => i.kind === 'despesa').reduce((s, i) => s + i.valor, 0);
-  const mesFechado = mesDe(somarMeses(hoje, -1));
-  const serie = serieMeses(lancs, mesFechado, 3);
-  const alvo = reservaAlvo(serie);
-  // A carteira real (o que já está em Tesouro) ficou fora deste passo: a reserva atual entra como zero.
-  const calc = disponivel({ saldo, aVencer30, faturas, reservaAtual: 0, reservaAlvo: alvo });
-  return {
-    saldo, a_vencer: aVencer30, faturas,
-    reserva_atual: 0, reserva_alvo: alvo,
-    para_reserva: calc.paraReserva, disponivel: calc.disponivel,
-  };
+  return { saldo, disponivel: Math.max(0, saldo) };
 }
 
 function contaDe(row: Record<string, unknown>): ContaFin {
@@ -458,20 +488,3 @@ function lancDe(row: Record<string, unknown>): LancamentoFin {
   };
 }
 
-function fixaDe(row: Record<string, unknown>): FixaFin {
-  return {
-    id: String(row.id),
-    description: String(row.description ?? ''),
-    kind: row.kind === 'receita' ? 'receita' : 'despesa',
-    amount_cents: Number(row.amount_cents) || 0,
-    day_of_month: Number(row.day_of_month) || 1,
-    active: row.active !== false,
-    until: row.until == null ? null : String(row.until).slice(0, 10),
-    account_id: row.account_id == null ? null : String(row.account_id),
-    category: row.category == null ? null : String(row.category),
-    ends_on: row.ends_on == null ? null : String(row.ends_on).slice(0, 10),
-    starts_on: row.starts_on == null ? null : String(row.starts_on).slice(0, 10),
-    total_installments: row.total_installments == null ? null : Number(row.total_installments),
-    currency: row.currency == null ? null : String(row.currency),
-  };
-}

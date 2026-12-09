@@ -2,7 +2,7 @@
 // O teste investimentos.test.ts confere que as duas são iguais (menos estas 2 linhas).
 // Dinheiro em centavos. Datas AAAA-MM-DD. Nada desta função chama rede.
 
-export const METODO = '1';
+export const METODO = '2';
 
 export type Perfil = 'conservador' | 'moderado' | 'arrojado';
 export type ClasseId = 'selic' | 'ipca' | 'fii' | 'acao';
@@ -251,29 +251,6 @@ function reais(cents: number): string {
   return `${neg ? '-' : ''}R$ ${mil},${frac}`;
 }
 
-/** 6 × a média das despesas da série (em centavos). */
-export function reservaAlvo(serie3meses: { despesas: number }[]): number {
-  if (!serie3meses.length) return 0;
-  const media = serie3meses.reduce((s, m) => s + m.despesas, 0) / serie3meses.length;
-  return Math.max(0, Math.round(6 * media));
-}
-
-/**
- * disponível = saldo − a vencer em 30 dias − faturas − o que falta para a reserva.
- * paraReserva é o que falta. Os dois nunca ficam negativos.
- */
-export function disponivel(e: {
-  saldo: number;
-  aVencer30: number;
-  faturas: number;
-  reservaAtual: number;
-  reservaAlvo: number;
-}): { disponivel: number; paraReserva: number } {
-  const paraReserva = Math.max(0, Math.round(e.reservaAlvo) - Math.round(e.reservaAtual));
-  const livre = Math.round(e.saldo) - Math.round(e.aVencer30) - Math.round(e.faturas) - paraReserva;
-  return { disponivel: Math.max(0, livre), paraReserva };
-}
-
 export function notaAcao(ind: IndicadoresAcao, setor: string): { nota: number; criterios: Criterio[] } {
   const criterios: Criterio[] = [];
   if (ind.anos_lucro == null) criterios.push(semDado('1'));
@@ -518,53 +495,54 @@ export interface AtivoNota {
   criterios: Criterio[];
 }
 
-export interface AtivoEscolhido extends AtivoNota {
-  cotas: number;
+export const NOTA_BOA = 7;
+export const NOTA_MINIMA = 5;
+
+export interface Possibilidade extends AtivoNota {
   preco_cents: number;
+  parte_cents: number;
+  cotas: number;
   valor_cents: number;
+  falta_cents: number;
 }
 
-/** De 3 a 5 com nota ≥ 7, no máximo 2 por setor, cotas inteiras. A sobra volta para o Tesouro Selic. */
-export function escolher(
+/** Até `quantos` ativos da classe, nota ≥ NOTA_MINIMA, no máximo 2 por setor. Sempre devolve a lista, mesmo com valor 0. */
+export function possibilidades(
   notas: AtivoNota[],
   classe: 'acao' | 'fii',
   valorClasse: number,
   precos: Record<string, number>,
-): { ativos: AtivoEscolhido[]; sobra_cents: number } {
+  quantos = 5,
+): { ativos: Possibilidade[]; sobra_cents: number } {
   const valor = Math.max(0, Math.round(valorClasse));
   const candidatos = notas
-    .filter((n) => n.classe === classe && n.nota >= 7 && (precos[n.ticker] ?? 0) > 0)
+    .filter((n) => n.classe === classe && n.nota >= NOTA_MINIMA && (precos[n.ticker] ?? 0) > 0)
     .sort((a, b) => b.nota - a.nota || a.ticker.localeCompare(b.ticker, 'pt-BR'));
   const escolhidos: AtivoNota[] = [];
   const porSetor = new Map<string, number>();
   for (const n of candidatos) {
-    if (escolhidos.length >= 5) break;
+    if (escolhidos.length >= quantos) break;
     const setor = n.setor.trim() || 'outros';
     if ((porSetor.get(setor) ?? 0) >= 2) continue;
     escolhidos.push(n);
     porSetor.set(setor, (porSetor.get(setor) ?? 0) + 1);
   }
-  let lista = escolhidos;
-  for (let volta = 0; volta < 6 && lista.length; volta++) {
-    const cada = Math.floor(valor / lista.length);
-    const cabe: AtivoNota[] = [];
-    for (const n of lista) {
-      const preco = precos[n.ticker] ?? 0;
-      if (preco > 0 && Math.floor(cada / preco) >= 1) cabe.push(n);
-    }
-    if (cabe.length === lista.length) {
-      const ativos = cabe.map((n) => {
-        const preco = precos[n.ticker] ?? 0;
-        const cotas = Math.floor(cada / preco);
-        return { ...n, cotas, preco_cents: preco, valor_cents: cotas * preco };
-      });
-      const usado = ativos.reduce((s, a) => s + a.valor_cents, 0);
-      return { ativos, sobra_cents: valor - usado };
-    }
-    if (!cabe.length) return { ativos: [], sobra_cents: valor };
-    lista = cabe;
-  }
-  return { ativos: [], sobra_cents: valor };
+  if (!escolhidos.length) return { ativos: [], sobra_cents: valor };
+  const parte = Math.floor(valor / escolhidos.length);
+  const ativos = escolhidos.map((n) => {
+    const preco = precos[n.ticker] ?? 0;
+    const cotas = Math.floor(parte / preco);
+    return {
+      ...n,
+      preco_cents: preco,
+      parte_cents: parte,
+      cotas,
+      valor_cents: cotas * preco,
+      falta_cents: cotas === 0 ? preco - parte : 0,
+    };
+  });
+  const usado = ativos.reduce((s, a) => s + a.valor_cents, 0);
+  return { ativos, sobra_cents: valor - usado };
 }
 
 export interface Fatia {
@@ -611,8 +589,8 @@ export interface FatosMotivo {
   criterios: { ok: boolean; explicacao: string }[];
 }
 
-export function textoReserva(faltaCents: number, alvoCents: number): string {
-  return `Faltam ${reais(faltaCents)} para a reserva de ${reais(alvoCents)}, seis vezes a média das despesas. A primeira possibilidade é completar isso em Tesouro Selic.`;
+export function textoFalta(precoCents: number, faltaCents: number): string {
+  return `1 cota custa ${reais(precoCents)}. Faltam ${reais(faltaCents)} para a primeira.`;
 }
 
 export function textoIpcaNaSelic(): string {
@@ -700,7 +678,7 @@ export interface Simulacao {
 export interface AtivoCarteira {
   ticker: string;
   nome: string;
-  classe: string;
+  classe: 'tesouro' | 'fii' | 'acao';
   setor: string;
   nota: number;
   max: number;
@@ -709,15 +687,14 @@ export interface AtivoCarteira {
   cotas: number | null;
   prazo: string;
   motivo: string;
+  preco_cents: number | null;
+  parte_cents: number;
+  falta_cents: number;
+  minimo_cents: number | null;
 }
 
 export interface BaseAnalise {
   saldo: number;
-  a_vencer: number;
-  faturas: number;
-  reserva_atual: number;
-  reserva_alvo: number;
-  para_reserva: number;
   disponivel: number;
 }
 
@@ -729,7 +706,7 @@ export interface AnaliseCompleta {
   base: BaseAnalise;
   divisao: Fatia[];
   ativos: AtivoCarteira[];
-  reserva_motivo: string | null;
+  metodo: string;
 }
 
 export interface HistoricoDia {

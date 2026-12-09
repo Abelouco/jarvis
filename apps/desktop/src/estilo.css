@@ -1443,7 +1443,7 @@ tr.md-destaque > td { background: rgba(var(--rgb-ciano-forte), 0.08); }
   background: rgba(var(--rgb-painel), 0.6); border: 1px solid var(--borda);
 }
 .inv-card h3, .inv-secao { margin: 0 0 10px; font-size: 14px; }
-.inv-secao { margin-top: 6px; }
+.inv-secao { margin-top: 16px; }
 .inv-perfil { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .inv-perfil p { margin: 0; }
 .inv-progresso { height: 6px; border-radius: 99px; background: rgba(var(--rgb-recesso), 0.45); overflow: hidden; }
@@ -1480,6 +1480,14 @@ tr.md-destaque > td { background: rgba(var(--rgb-ciano-forte), 0.08); }
 .inv-motivo { margin: 6px 0 0; line-height: 1.45; }
 .inv-rodape { display: flex; justify-content: space-between; align-items: center; gap: 12px; color: var(--texto-2); font-size: 13px; }
 .inv-aviso, .inv-vazio, .inv-espera { color: var(--texto-2); margin: 0; }
+.inv-falta { color: var(--apagado); margin: 6px 0 0; font-size: 13px; }
+.inv-selo {
+  margin-left: 6px; padding: 1px 7px; border-radius: 999px;
+  border: 1px solid var(--borda); color: var(--apagado);
+  font-size: 11px; font-weight: 600;
+}
+.inv-crit { margin-top: 8px; }
+.inv-crit summary { cursor: pointer; color: var(--texto-2); font-size: 13px; }
 .inv-hist summary { cursor: pointer; color: var(--texto); font-weight: 600; }
 @media (max-width: 720px) {
   .inv-fatia { grid-template-columns: 1fr; }

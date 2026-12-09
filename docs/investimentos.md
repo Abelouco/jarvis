@@ -66,12 +66,10 @@ Pedido do dono: o JARVIS analisa o dinheiro disponível e mostra possibilidades 
 
 ## O método (regras próprias e públicas, mostradas na página)
 
-### Quanto está disponível (só o dono)
-`disponível = saldo em contas − contas a vencer nos próximos 30 dias − faturas abertas − o que falta para a reserva`.
-- **Reserva:** 6 × a média das despesas dos últimos 3 meses (`serieMeses`). Enquanto ela não estiver completa, a primeira possibilidade é sempre completar a reserva em Tesouro Selic.
-- Se o disponível der zero ou menos, a página diz isso e mostra só o que falta para a reserva.
+### Base: saldo inteiro em contas, sem descontos; sempre há possibilidades
+A base é o saldo inteiro das contas. Cartão de crédito não entra. Nada é descontado: nem faturas, nem contas a vencer. Saldo negativo entra como zero. Sempre há possibilidades, mesmo com R$ 1 ou R$ 0.
 
-### Divisão por classe (depois da reserva)
+### Divisão por classe
 
 | Perfil | Tesouro Selic / pós | Tesouro IPCA+ | FIIs | Ações |
 |---|---|---|---|---|
@@ -112,17 +110,19 @@ Prazo de cada classe:
 - Valor mínimo por título: lido da fonte do dia, nunca escrito no código.
 
 ### Escolha dos ativos (dono)
-- Por classe, os 3 a 5 ativos de nota maior (≥ 7/10). Ações de setores diferentes: no máximo 2 do mesmo setor.
-- Valores arredondados para cotas inteiras pelo preço do dia. A sobra volta para o Tesouro Selic.
-- **Motivo de cada ativo:** fatos estruturados (critérios cumpridos, números, prazo) → o Groq escreve 2 a 3 frases **só com esses fatos**. Se o Groq falhar, usa um texto pronto montado com os mesmos fatos.
+- 5 ativos por classe (Tesouro Direto, FIIs e ações). Ações e FIIs saem de `possibilidades`: nota mínima 5, no máximo 2 por setor, ordem de nota e depois ticker. Cada um recebe um pedaço igual da classe. Nota abaixo de 7 entra para completar a lista e ganha o selo "abaixo de 7".
+- Se o pedaço não compra 1 cota, o ativo aparece mesmo assim, com o preço de 1 cota e quanto falta. O que não virou cota volta para o Tesouro Selic.
+- Tesouro: 1 Selic de nota ≥ 7, o de vencimento mais próximo, recebe a fatia Selic mais as sobras de ações e FIIs. Até 4 IPCA+ de nota ≥ 7, com vencimentos espalhados (o mais próximo, o mais distante e os do meio, sem repetir o ano), dividindo a fatia por igual e o resto no primeiro. Sem IPCA+ de nota ≥ 7, o valor dessa classe vai para o Selic e as vagas vão para prefixados de nota ≥ 7. Menos de 5 títulos: a página mostra os que houver.
+- Valor mínimo do título vem da fonte do dia (`valor_minimo_cents`). Se o pedaço fica abaixo do mínimo, o card mostra quanto falta. Se a fonte não traz mínimo, diz "mínimo: veja na sua corretora". Nenhum mínimo fica escrito no código.
+- **Motivo de cada ativo:** fatos estruturados (critérios cumpridos, números, prazo) → o Groq escreve 2 a 3 frases **só com esses fatos**, com limite de 40 s. O que passar do tempo, ou se o Groq falhar, usa um texto pronto montado com os mesmos fatos. Ativo que não compra 1 cota ganha no fim o preço da cota e quanto falta. Nota abaixo de 7 ganha a frase de que entra para completar a lista.
 - Dados financeiros do dono são sensíveis: **só Groq, nunca Gemini**.
-- A análise do dono roda **uma vez por dia**, na primeira abertura depois da atualização do mercado. Ela fica em `invest_analyses`. O botão "Atualizar" refaz a conta, mas os textos do Groq só são refeitos para ativos novos.
+- A análise do dono só é reaproveitada no mesmo dia se a coluna `metodo` for a versão atual. Senão a conta é refeita e gravada por cima. O botão "Atualizar" refaz a conta, mas os textos do Groq só são refeitos para ativos novos.
 
 ## A página "O que fazer?"
 
 - Faixa fixa no topo: "Conteúdo informativo, não é recomendação de investimento. O JARVIS não tem registro na CVM e não executa ordens. Decida com cuidado." e um link para os termos.
 - Primeiro acesso: o questionário de perfil (7 perguntas). Ele pode ser refeito por "Refazer perfil".
-- **Dono:** base (saldo, descontos e disponível) → reserva → divisão por classe → cards por ativo (ticker, nome, nota, critérios ✓/✗, quanto, prazo e motivo) → "Dados de DD/MM às 21:00" → histórico dos últimos 30 dias.
+- **Dono:** base (saldo em contas) → divisão por classe → três seções (Tesouro Direto, FIIs, Ações), cada uma com os cards da classe (ticker, nome, nota, preço ou mínimo, quanto cabe ou quanto falta, prazo, motivo e critérios fechados) → "Dados de DD/MM às 21:00" → histórico dos últimos 30 dias.
 - **Outros:** campo "Valor para simular (fictício)" → divisão por classe → listas "Cumprem os critérios" (placar e explicação dos indicadores, em ordem alfabética dentro de cada placar) → seção "Como o método funciona".
 - Sem dados de hoje (a Action falhou): a página mostra os do último dia e avisa a data.
 
