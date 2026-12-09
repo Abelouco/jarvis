@@ -124,8 +124,12 @@ async function baixar(url: string, ms = 60_000): Promise<Response> {
 
 async function gravar(tabela: string, linhas: unknown[], conflito: string) {
   for (let i = 0; i < linhas.length; i += 200) {
-    const lote = linhas.slice(i, i + 200);
-    if (!lote.length) continue;
+    const cru = linhas.slice(i, i + 200) as Record<string, unknown>[];
+    if (!cru.length) continue;
+    // O PostgREST exige as mesmas chaves em todas as linhas do lote (erro PGRST102):
+    // a chave que falta numa linha vai como null (undefined some no JSON).
+    const chaves = [...new Set(cru.flatMap((l) => Object.keys(l)))];
+    const lote = cru.map((l) => Object.fromEntries(chaves.map((k) => [k, l[k] === undefined ? null : l[k]])));
     const r = await fetch(`${URL_BASE}/rest/v1/${tabela}?on_conflict=${encodeURIComponent(conflito)}`, {
       method: 'POST',
       headers: {
