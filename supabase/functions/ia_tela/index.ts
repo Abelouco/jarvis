@@ -3,6 +3,7 @@
 // O Groq visão descreve. Tela é sensível: nunca Gemini. A imagem não é gravada.
 //
 // Secret: GROQ_API_KEY (o mesmo de `ia_conversar`).
+import { donoDoServidor, MSG_SEM_CHAVE, podeUsarChavesDoServidor } from '../ia_conversar/dono.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { chamarGroqVisao } from '../ia_conversar/modelos_groq.ts';
 import { montarPedidoTela } from './pedido.ts';
@@ -43,6 +44,7 @@ Deno.serve(async (req) => {
   });
   const { data: u, error: erroUser } = await sb.auth.getUser(authorization.replace(/^Bearer\s+/i, ''));
   if (erroUser || !u.user) return responder(401, { erro: 'Sessão inválida. Entre de novo.' });
+  if (!podeUsarChavesDoServidor(u.user.id, donoDoServidor())) return responder(403, { erro: MSG_SEM_CHAVE });
 
   let corpo: {
     imagem?: string;

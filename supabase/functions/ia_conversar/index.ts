@@ -6,6 +6,7 @@
 // Secrets: GROQ_API_KEY, GEMINI_API_KEY (opcionais um do outro), GROQ_MODEL e GEMINI_MODEL (opcionais).
 // Regra de ouro: conteúdo sensível nunca vai para o Gemini grátis (pode treinar com os dados).
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
+import { donoDoServidor, MSG_SEM_CHAVE, podeUsarChavesDoServidor } from './dono.ts';
 import { avaliarSensibilidade, normalizar } from './sensivel.ts';
 import { conversaEhSensivel, ehFatoOuNomeProprio, ehSobreAppOuEnsino, escolherRota, type Rota } from './rota.ts';
 export { conversaEhSensivel } from './rota.ts';
@@ -169,6 +170,7 @@ Deno.serve(async (req) => {
   });
   const { data: u, error: erroUser } = await sb.auth.getUser(authorization.replace(/^Bearer\s+/i, ''));
   if (erroUser || !u.user) return responder(401, { erro: 'Sessão inválida. Entre de novo.' });
+  if (!podeUsarChavesDoServidor(u.user.id, donoDoServidor())) return responder(403, { erro: MSG_SEM_CHAVE });
   const userId = u.user.id;
 
   let corpo: {

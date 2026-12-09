@@ -3,6 +3,7 @@
 // Devolve um lote de passos. Tela é sensível: nunca Gemini. Nada disso é gravado.
 //
 // Secret: GROQ_API_KEY (o mesmo de `ia_conversar`).
+import { donoDoServidor, MSG_SEM_CHAVE, podeUsarChavesDoServidor } from '../ia_conversar/dono.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { validarPlano, type Passo } from './regras.ts';
 import { chamarGroqVisao, MODELO_TEXTO_CONTROLE } from '../ia_conversar/modelos_groq.ts';
@@ -99,6 +100,7 @@ Deno.serve(async (req) => {
   });
   const { data: u, error: erroUser } = await sb.auth.getUser(authorization.replace(/^Bearer\s+/i, ''));
   if (erroUser || !u.user) return responder(401, { erro: 'Sessão inválida. Entre de novo.' });
+  if (!podeUsarChavesDoServidor(u.user.id, donoDoServidor())) return responder(403, { erro: MSG_SEM_CHAVE });
 
   let corpo: {
     objetivo?: string;

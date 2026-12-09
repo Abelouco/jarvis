@@ -5,6 +5,7 @@
 //   2. um modelo de texto corrige só nomes próprios e termos em inglês que o Whisper "aportuguesou"
 //      (ex.: "jogo medieval de Nastia" → "jogo Medieval Dynasty"), sem mudar o sentido.
 // A chave fica só no secret GROQ_API_KEY. O áudio não é guardado.
+import { donoDoServidor, MSG_SEM_CHAVE, podeUsarChavesDoServidor } from '../ia_conversar/dono.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
 const MAX_BYTES = 15 * 1024 * 1024; // ~ vários minutos de voz em opus
@@ -111,6 +112,7 @@ Deno.serve(async (req) => {
   });
   const { data: u, error } = await sb.auth.getUser(authorization.replace(/^Bearer\s+/i, ''));
   if (error || !u.user) return responder(401, { erro: 'Sessão inválida. Entre de novo.' });
+  if (!podeUsarChavesDoServidor(u.user.id, donoDoServidor())) return responder(403, { erro: MSG_SEM_CHAVE });
 
   const chave = Deno.env.get('GROQ_API_KEY');
   if (!chave) return responder(503, { erro: 'A chave do Groq não está configurada no Supabase.' });
