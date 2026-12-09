@@ -1,6 +1,6 @@
 # Termos de uso do J.A.R.V.I.S.
 
-Versão de 08/12/2026. Ao criar uma conta ou usar o J.A.R.V.I.S., você concorda com estes termos e com a [Política de privacidade](PRIVACIDADE.md). Se não concordar, não use o app.
+Versão de 09/12/2026. Ao criar uma conta ou usar o J.A.R.V.I.S., você concorda com estes termos e com a [Política de privacidade](PRIVACIDADE.md). Se não concordar, não use o app.
 
 ## 1. O que é o J.A.R.V.I.S.
 
@@ -48,13 +48,17 @@ Versão de 08/12/2026. Ao criar uma conta ou usar o J.A.R.V.I.S., você concorda
 
 ## 7. Serviços de terceiros
 
-- O app depende de: Supabase (banco e servidor), Groq e Google Gemini (IA), Tavily (pesquisa), Cloudflare (imagens), Expo (avisos no celular), GitHub (atualizações) e brapi.dev (cotações).
+- O app depende de: Supabase (banco e servidor), Groq e Google Gemini (IA, com a sua chave), Tavily (pesquisa, com a sua chave), Cloudflare (imagens), Expo (avisos no celular), GitHub (atualizações) e brapi.dev (cotações).
 - Cada um tem os próprios termos. Uma falha ou mudança neles pode deixar partes do app fora do ar.
 - O que vai para cada serviço está na [Política de privacidade](PRIVACIDADE.md). Dados marcados como sensíveis (finanças, e-mail, controle do computador) não vão para o Gemini gratuito.
 
 ## 8. Limites de uso
 
-- O app usa cotas gratuitas de IA e de pesquisa. Pode haver limite de uso por pessoa, e um recurso pode ficar indisponível quando a cota acabar.
+- **Cada conta usa as próprias chaves** do Groq, do Google Gemini e do Tavily, cadastradas no botão "Chaves". Sem as três, o chat fica desligado. O uso, as cotas e os custos de cada chave são seus, sob os termos de cada serviço, que você aceita ao criar a chave.
+- Não use a chave de outra pessoa nem a mesma chave em duas contas: o app recusa a chave repetida.
+- No Espaço Econômico Europeu, no Reino Unido e na Suíça, o Google não permite o nível grátis do Gemini. Lá, a chave precisa ter faturamento ativo no Google.
+- Criar imagens ainda depende do mantenedor e pode não estar disponível na sua conta.
+- Quando a cota grátis de uma chave acaba, um recurso pode ficar indisponível até ela renovar.
 - É proibido usar o app para: atividades ilegais; enganar ou prejudicar outras pessoas; enviar spam; criar imagens ou vídeos que imitem uma pessoa real sem autorização; atacar ou sobrecarregar o serviço.
 
 ## 9. O seu conteúdo

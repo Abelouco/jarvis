@@ -49,5 +49,5 @@ Objetivo: cada conta do JARVIS usa a própria cota no Groq, no Tavily e no Gemin
 - Ficha: `docs/tarefas/chaves-por-usuario.md`.
 
 ### Fica com o Claude
-- Conferir se o cadastro exige e-mail confirmado (regra 4).
-- Atualizar `PRIVACIDADE.md` e `TERMOS-DE-USO.md` (chaves do usuário no Vault, nunca mostradas de volta).
+- ~~Conferir se o cadastro exige e-mail confirmado (regra 4).~~ Feito em 2026-12-09: `mailer_autoconfirm` é false.
+- ~~Atualizar `PRIVACIDADE.md` e `TERMOS-DE-USO.md`.~~ Feito em 2026-12-09.
