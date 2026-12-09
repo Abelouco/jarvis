@@ -124,7 +124,10 @@ async function baixar(url: string, ms = 60_000): Promise<Response> {
 
 async function gravar(tabela: string, linhas: unknown[], conflito: string) {
   for (let i = 0; i < linhas.length; i += 200) {
-    const cru = linhas.slice(i, i + 200) as Record<string, unknown>[];
+    // Mesma chave duas vezes no lote quebra o ON CONFLICT (erro 21000): fica a última.
+    const unicas = new Map<string, Record<string, unknown>>();
+    for (const l of linhas.slice(i, i + 200) as Record<string, unknown>[]) unicas.set(conflito.split(',').map((k) => String(l[k])).join('|'), l);
+    const cru = [...unicas.values()];
     if (!cru.length) continue;
     // O PostgREST exige as mesmas chaves em todas as linhas do lote (erro PGRST102):
     // a chave que falta numa linha vai como null (undefined some no JSON).
@@ -338,9 +341,12 @@ async function tesouro(hoje: string, inds: Map<string, Ind>, ativos: { ticker: s
   let n = 0;
   for (const [chave, u] of ultimo) {
     if (u.data < somarAnos(hoje, -1)) continue;
+    // Renda+ e Educa+ pagam em parcelas mensais por anos: não entram nas possibilidades.
+    if (/renda|educa/.test(norm(u.tipo))) continue;
     const classe = norm(u.tipo).includes('selic') ? 'Selic' : norm(u.tipo).includes('ipca') ? 'IPCA+' : norm(u.tipo).includes('prefix') ? 'Prefixado' : 'Tesouro';
-    const slug = `${classe}-${(u.venc ?? 's/venc').slice(0, 10)}`.replace(/[^A-Za-z0-9+.-]+/g, '-').replace(/-+/g, '-');
-    const ticker = `TESOURO-${slug}`.slice(0, 40);
+    // O ticker leva o tipo inteiro: "IPCA+" e "IPCA+ com Juros Semestrais" do mesmo vencimento são títulos diferentes.
+    const slug = `${norm(u.tipo).replace(/^tesouro\s*/, '')}-${(u.venc ?? 's/venc').slice(0, 10)}`.replace(/[^A-Za-z0-9+.-]+/g, '-').replace(/-+/g, '-');
+    const ticker = `TESOURO-${slug}`.slice(0, 60);
     const amostras = taxas5.get(chave) ?? [];
     const media = amostras.length >= 20 ? amostras.reduce((s, x) => s + x, 0) / amostras.length : mediaGeral;
     const row = inds.get(ticker) ?? indVazio(ticker, hoje);
